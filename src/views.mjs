@@ -729,6 +729,7 @@ function bi(key, vars = {}, { inline = false } = {}) {
 }
 
 function askForm({ q = '', action = '/ask', user = null } = {}) {
+  // No contact is collected here, so no consent box: a one-line notice instead (the contact form on a refused question carries the full consent).
   return `<form method="post" action="${action}" class="card" id="ask" data-pending="Thinking…">
   <h2 style="font-size:clamp(21px,2.3vw,27px)">${bi('ask_heading')}</h2>
   <label for="q">${bi('ask_label')}</label>
@@ -742,6 +743,7 @@ function askForm({ q = '', action = '/ask', user = null } = {}) {
   </div>
   <p class="pending-note" data-pending-note hidden>Reading the notes and drafting an answer from them. This can take up to twenty seconds.</p>
   <div class="actionbar"><button class="btn" type="submit">${icon('ask')}${bi('ask_submit', {}, { inline: true })}</button></div>
+  <p class="muted small" lang="vi" id="ask-notice" style="margin:0">Nội dung câu hỏi được xử lý để soạn câu trả lời và, khi bật tính năng mô hình ngôn ngữ, có thể được gửi tới ${legalVal('llm_provider')}. Xem <a href="/bao-mat">Chính sách bảo mật</a>.</p>
   <p class="muted small" style="margin:0">${user ? 'This question is kept in your account.' : 'Answers cite notes written by people who worked the line. If the library does not cover it, the system says so instead of guessing — and offers to put you in touch with a practitioner.'}</p>
 </form>`;
 }
@@ -1133,7 +1135,7 @@ export function resetDeadPage({ state, email = '' }) {
   });
 }
 
-export function accountPage({ user, questions = [], bookings = [], sessions = 0, flash = '' }) {
+export function accountPage({ user, questions = [], bookings = [], sessions = 0, flash = '', error = '' }) {
   const qRows = questions
     .map(
       (q) => `<li>
@@ -1166,6 +1168,7 @@ export function accountPage({ user, questions = [], bookings = [], sessions = 0,
 <section class="tight">
   <div class="wrap">
 ${flash ? `<div class="notice ok" role="status">${icon('check')} ${esc(flash)}</div>` : ''}
+${error ? `<div class="notice bad" role="alert">${icon('warn')} ${esc(error)}</div>` : ''}
     <div class="card" style="margin-top:0">
       <h2 style="font-size:24px">Questions you asked (${questions.length})</h2>
       ${questions.length ? `<ul class="plain">${qRows}</ul>` : '<p class="muted">Nothing yet. <a href="/#ask">Ask your first question</a> — it will be listed here with whatever the library made of it.</p>'}
@@ -2533,6 +2536,8 @@ export function invitePage({ invite, expert, errors = {}, draft = {} }) {
     <div class="field"><label for="iv-password2">And again</label>
       <input id="iv-password2" name="password2" type="password" autocomplete="new-password"${errors.password2 ? ' aria-invalid="true"' : ''}>
       ${errors.password2 ? `<p class="field-error">${icon('warn')} ${esc(errors.password2)}</p>` : ''}</div>
+    <p class="hint" lang="vi">${PURPOSE_SIGNUP_VI}</p>
+    ${consentBox({ id: 'consent-invite', error: errors.consent ?? '', terms: true })}
     <div class="row"><button class="btn" type="submit">${icon('check')}Set the password and open my desk</button>
       <span class="muted small">There is no password reset by email yet — that is why you type it twice.</span></div>
   </form>
@@ -2880,7 +2885,7 @@ export function errorPage({ code, message, user = null, lead = '', retry = '' })
 }
 
 /** Operator identity for the legal pages, the "legal pages approved" switch, and the erasure forms. */
-export function adminLegalPage({ admin, values = {}, flash = '', error = '' }) {
+export function adminLegalPage({ admin, values = {}, flash = '', error = '', warning = [], draft = {}, requests = [] }) {
   const inputs = LEGAL_KEYS.map((key) => {
     const spec = LEGAL_FIELDS[key];
     const control = spec.multiline
@@ -2898,12 +2903,15 @@ export function adminLegalPage({ admin, values = {}, flash = '', error = '' }) {
     <div class="field"><label for="legal-approved"><input type="checkbox" id="legal-approved" name="legal_approved" value="1"${values.legal_approved ? ' checked' : ''}> Legal pages approved by counsel (hides the DRAFT banner)</label></div>
     <div class="row"><button class="btn" type="submit">${icon('check')}Save</button></div>
   </form>
+  ${requests.length ? `<div class="card" id="erasure-requests"><h2 style="font-size:22px">Erasure requests waiting</h2><p class="muted small">Users who asked to delete their data but still have open financial items. Settle the items, then erase here.</p><ul class="plain">${requests.map((r) => `<li>${esc((r.at ?? '').slice(0, 10))} · ${esc(r.ref)} · ${esc(r.detail)}</li>`).join('')}</ul></div>` : ''}
+  ${warning.length ? `<div class="notice warn" role="alert">${icon('warn')} <div><strong>This identity is still needed for open financial items:</strong><ul>${warning.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>Tick the confirmation below to erase anyway.</div></div>` : ''}
   <form method="post" action="/admin/erase" class="card">
     <h2 style="font-size:22px">Erase personal data</h2>
     <p class="muted small">Blanks name, email, contact and asker. Booking money rows are kept without the identity. The audit log records the scope, never the erased values.</p>
     <div class="field"><label for="erase-scope">What to erase</label>
       <select id="erase-scope" name="scope"><option value="user">An account (user id)</option><option value="question">A question's asker and contact (X-… ref)</option><option value="booking">A booking's contact (B-… ref)</option></select></div>
-    <div class="field"><label for="erase-target">User id or reference</label><input id="erase-target" name="target" required></div>
+    <div class="field"><label for="erase-target">User id or reference</label><input id="erase-target" name="target" value="${esc(draft.target ?? '')}" required></div>
+    <div class="field"><label for="erase-confirm"><input type="checkbox" id="erase-confirm" name="confirm" value="1"> I have read the warning and erase despite open financial items (needed only when a warning is shown).</label></div>
     <button class="btn alt" type="submit">Erase</button>
   </form>
 </div></section>`

@@ -136,6 +136,23 @@ test('erasure strips identity, keeps the money row, and the audit log has no era
   const csrf = await csrfOf(cookie);
   const bk = await post('/book', { consent: '1', csrf, expert: 'hung-qa', minutes: '45', starts_at: '2030-07-03 09:00', asker: 'Quân', contact: 'quan@example.com', topic: 'shift-management', agenda: 'secret agenda' }, cookie);
   const bref = bk.headers.get('location').split('/').pop();
+  // Self-service refuses while the booking is open, tells the user to contact the operator, and logs a request.
+  const refused = await post('/account/delete', { csrf, confirm: '1' }, cookie);
+  assert.equal(refused.status, 409);
+  assert.match(await refused.text(), /contact the operator/);
+  assert.equal(app.db.prepare('select status from users where id = ?').get(user.id).status, 'active', 'nothing was erased');
+  const reqEvent = app.db.prepare("select * from events where kind = 'erasure_request'").get();
+  assert.ok(reqEvent.detail.includes(bref) && !reqEvent.detail.includes('quan@'), 'the request names the booking, not the person');
+  const op = cookieOf(await post('/admin/login', { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }));
+  assert.match(await get('/admin/legal', op), new RegExp(`erasure-requests[\\s\\S]*${bref}`), 'the operator sees the request');
+  // Admin erasure warns first, and needs an explicit confirm.
+  const opCsrf = await csrfOf(op);
+  const warned = await post('/admin/erase', { csrf: opCsrf, scope: 'user', target: String(user.id) }, op);
+  assert.equal(warned.status, 409);
+  assert.match(await warned.text(), /still needed for open financial items/);
+  assert.equal(app.db.prepare('select status from users where id = ?').get(user.id).status, 'active');
+  // Once the booking is settled (cancelled with no refund owed), the user can delete their own data.
+  app.db.prepare("update bookings set status = 'cancelled', refund_vnd = 0 where ref = ?").run(bref);
   const del = await post('/account/delete', { csrf, confirm: '1' }, cookie);
   assert.equal(del.status, 303);
   const u = app.db.prepare('select * from users where id = ?').get(user.id);
@@ -159,4 +176,48 @@ test('an operator erases a question or booking contact for a signed-out asker', 
   assert.ok(row.erased_at);
   assert.equal(eraseBookingContact(app.db, 'B-none').ok, false);
   assert.equal(eraseUser(app.db, 99999).ok, false);
+});
+
+test('a cancelled booking with a refund owed blocks self-service deletion until it is refunded; admin can confirm past it', async () => {
+  const cookie = cookieOf(await post('/signup', { consent: '1', name: 'Hà', email: 'ha@example.com', password: 'a sentence of ten' }));
+  const csrf = await csrfOf(cookie);
+  const id = app.db.prepare('select id from users where email = ?').get('ha@example.com').id;
+  const bk = await post('/book', { consent: '1', csrf, expert: 'hung-qa', minutes: '45', starts_at: '2030-08-03 09:00', asker: 'Hà', contact: 'ha@example.com', topic: 'shift-management' }, cookie);
+  const ref = bk.headers.get('location').split('/').pop();
+  app.db.prepare("update bookings set status = 'cancelled', refund_vnd = price_vnd, refunded_at = null where ref = ?").run(ref);
+  assert.equal((await post('/account/delete', { csrf, confirm: '1' }, cookie)).status, 409);
+  const op = cookieOf(await post('/admin/login', { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }));
+  const opCsrf = await csrfOf(op);
+  assert.equal((await post('/admin/erase', { csrf: opCsrf, scope: 'user', target: String(id), confirm: '1' }, op)).status, 303);
+  assert.equal(app.db.prepare('select status from users where id = ?').get(id).status, 'erased');
+  assert.equal(app.db.prepare('select price_vnd > 0 as ok from bookings where ref = ?').get(ref).ok, 1, 'money kept');
+});
+
+test('an unpaid payout blocks a practitioner from deleting their own data', async () => {
+  const { erasureBlockers, createUser, linkExpertUser, expertByToken } = await import('../src/db.mjs');
+  const u = createUser(app.db, { email: 'prac@example.com', name: 'Prac', password_hash: 'x', role: 'expert' });
+  const expert = expertByToken(app.db, 'tok-hung');
+  linkExpertUser(app.db, expert.id, u.id);
+  app.db.prepare("insert into bookings (ref, expert_id, asker, contact, starts_at, minutes, price_vnd, fee_vnd, payout_vnd, status, created_at) values ('B-PAY1', ?, 'x', 'x', '2030-01-01T00:00:00Z', 45, 100, 25, 75, 'completed', ?)").run(expert.id, new Date().toISOString());
+  assert.ok(erasureBlockers(app.db, u.id).some((b) => b.includes('B-PAY1: payout not yet paid')));
+  app.db.prepare("update bookings set payout_paid_at = ? where ref = 'B-PAY1'").run(new Date().toISOString());
+  assert.ok(!erasureBlockers(app.db, u.id).some((b) => b.includes('payout not yet paid')));
+});
+
+test('invite acceptance needs consent and records it; the home ask box carries a notice, not a contact field', async () => {
+  const { createInvite } = await import('../src/db.mjs');
+  createInvite(app.db, { token: 'inv-consent', email: 'inv@example.com', name: 'Inv', expertId: null, role: 'expert', createdBy: 'op' });
+  assertConsentBox(await get('/invite/inv-consent'), '/invite');
+  const data = { name: 'Inv', password: 'a-long-enough-password', password2: 'a-long-enough-password' };
+  const bad = await post('/invite/inv-consent', data);
+  assert.equal(bad.status, 400);
+  assert.match(await bad.text(), /value="Inv"/, 'input kept');
+  assert.equal(app.db.prepare('select count(*) n from users where email = ?').get('inv@example.com').n, 0);
+  assert.equal((await post('/invite/inv-consent', { ...data, consent: '1' })).status, 303);
+  const row = app.db.prepare('select consent_at, consent_version from users where email = ?').get('inv@example.com');
+  assert.ok(row.consent_at && row.consent_version);
+  const home = await get('/');
+  const ask = home.slice(home.indexOf('id="ask"'), home.indexOf('</form>', home.indexOf('id="ask"')));
+  assert.doesNotMatch(ask, /name="contact"/, 'the home ask box collects no contact');
+  assert.match(ask, /id="ask-notice"[^>]*>[\s\S]*href="\/bao-mat"/);
 });

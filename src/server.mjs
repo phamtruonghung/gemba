@@ -763,6 +763,14 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
       if (!account) return redirect('/signin?next=/account');
       if (form.confirm !== '1') return redirect('/account');
       if (account.role === 'admin' && dbm.countActiveAdmins?.(db) <= 1) return fail(409, 'This is the last operator account; hand over the role before erasing it.');
+      const blockers = dbm.erasureBlockers(db, account.id);
+      if (blockers.length) {
+        dbm.logEvent(db, 'erasure_request', `user=${account.id}`, `blocked: ${blockers.join('; ')}`);
+        return send(409, views.accountPage({
+          user, questions: dbm.questionsForUser(db, account.id), bookings: dbm.bookingsForUser(db, account.id), sessions: dbm.countSessions(db, account.id),
+          error: 'We cannot delete your data yet: you still have a booking or payment the operator must settle first. Please contact the operator (see the footer); we have noted your request and they will erase your data once it is settled.'
+        }));
+      }
       dbm.eraseUser(db, account.id, { actor: `user=${account.id}` });
       res.writeHead(303, { location: '/', 'set-cookie': clearedSessionCookies({ secure: isSecureRequest(req) }) });
       return res.end();
@@ -852,11 +860,17 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
           });
           return redirect(`/admin/legal?saved=${changed.length ? 1 : 0}`);
         }
-        return send(200, views.adminLegalPage({ admin: account, values: loadLegal(db), flash: url.searchParams.get('saved') === '1' ? 'Saved.' : url.searchParams.get('erased') === '1' ? 'Erased.' : '' }));
+        return send(200, views.adminLegalPage({ admin: account, values: loadLegal(db), requests: dbm.recentEvents(db, { kind: 'erasure_request' }), flash: url.searchParams.get('saved') === '1' ? 'Saved.' : url.searchParams.get('erased') === '1' ? 'Erased.' : '' }));
       }
       if (path === '/admin/erase' && method === 'POST') {
         const target = String(form.target ?? '').trim();
         const scope = String(form.scope ?? '');
+        let blockers = [];
+        if (scope === 'user') blockers = dbm.erasureBlockers(db, Number(target));
+        else if (scope === 'booking') { const b = dbm.bookingByRef(db, target); if (b) blockers = dbm.bookingBlockers(b); }
+        if (blockers.length && form.confirm !== '1') {
+          return send(409, views.adminLegalPage({ admin: account, values: loadLegal(db), warning: blockers, draft: { target }, requests: dbm.recentEvents(db, { kind: 'erasure_request' }) }));
+        }
         const out = scope === 'user' ? dbm.eraseUser(db, Number(target), { actor })
           : scope === 'question' ? dbm.eraseQuestionContact(db, target, { actor })
           : scope === 'booking' ? dbm.eraseBookingContact(db, target, { actor })
@@ -1489,7 +1503,8 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
           }));
         }
         const check = checkInviteAcceptance(form);
-        if (!check.ok) return send(400, views.invitePage({ invite, expert, errors: check.errors, draft: form }));
+        const errs = { ...(check.ok ? {} : check.errors), ...(form.consent === '1' ? {} : { consent: views.CONSENT_ERROR_VI }) };
+        if (Object.keys(errs).length) return send(400, views.invitePage({ invite, expert, errors: errs, draft: form }));
 
         // Hash before the transaction: node:sqlite is synchronous on one shared connection, so an
         // await inside `tx` would let other requests run their statements inside it. Two requests can
@@ -1507,6 +1522,8 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
               email: invite.email,
               name: check.values.name,
               password_hash,
+              consent_at: new Date().toISOString(),
+              consent_version: CONSENT_VERSION,
               // The role comes from the invitation row, never from the form: a field on the page cannot
               // promote the account it is creating into an operator.
               role: invite.role === 'admin' ? 'admin' : 'expert'

@@ -164,7 +164,7 @@ test('the operator cannot lock or demote themselves out of the console', async (
   assert.equal(row.expert_id, null, 'and no practitioner row');
   assert.equal(userBy('second-op@gemba.test'), undefined, 'no account exists until they accept it');
 
-  const accepted = await post(`/invite/${row.token}`, { name: 'Second Operator', password: PW, password2: PW, role: 'asker' });
+  const accepted = await post(`/invite/${row.token}`, { consent: '1', name: 'Second Operator', password: PW, password2: PW, role: 'asker' });
   assert.equal(accepted.status, 303);
   assert.equal(userBy('second-op@gemba.test').role, 'admin', 'the invitation decides the role, not the form');
   assert.equal(accepted.headers.get('location'), '/admin', 'an operator invitation lands on the console, not a desk');

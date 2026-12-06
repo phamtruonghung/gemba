@@ -1395,6 +1395,34 @@ export function stats(db) {
 // The audit event names the scope and the fields, never the erased values.
 const GONE = '[đã xóa]';
 
+/**
+ * What the operator still needs from an account before its identity can go: open or paid bookings, a
+ * refund owed and not yet sent, and (for a practitioner) a payout not yet made. Strings carry refs only.
+ */
+export function erasureBlockers(db, userId) {
+  const u = userById(db, userId);
+  if (!u) return [];
+  const mail = String(u.email).toLowerCase();
+  const out = [];
+  const mine = db.prepare('select * from bookings where user_id = ? or lower(contact) = ?').all(u.id, mail);
+  for (const b of mine) out.push(...bookingBlockers(b));
+  const ex = db.prepare('select id from experts where user_id = ?').all(u.id);
+  for (const e of ex) {
+    for (const b of db.prepare('select * from bookings where expert_id = ?').all(e.id)) {
+      if (b.status === 'completed' && !b.payout_paid_at && b.payout_vnd > 0) out.push(`${b.ref}: payout not yet paid`);
+      else if (['requested', 'awaiting_payment', 'paid'].includes(b.status)) out.push(`${b.ref}: session still open (practitioner)`);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** The reasons one booking must keep its identity for now. */
+export function bookingBlockers(b) {
+  if (['requested', 'awaiting_payment', 'paid'].includes(b.status)) return [`${b.ref}: booking ${b.status === 'requested' ? 'pending' : b.status === 'awaiting_payment' ? 'confirmed' : 'paid'}, not yet completed`];
+  if (b.status === 'cancelled' && b.refund_vnd > 0 && !b.refunded_at) return [`${b.ref}: refund owed and not yet sent`];
+  return [];
+}
+
 /** Anonymise an account: name, email, password, sessions, and the identity on its questions and bookings. */
 export function eraseUser(db, userId, { actor = '' } = {}) {
   return tx(db, () => {
