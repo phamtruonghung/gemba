@@ -1,0 +1,162 @@
+// The pre-public legal checklist (docs/legal/pre-public-checklist.md): what the code can prove.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createApp } from '../src/server.mjs';
+import { loadRules } from '../src/gate.mjs';
+import { upsertExpert, eraseUser, eraseBookingContact, eraseQuestionContact, insertQuestion } from '../src/db.mjs';
+import { hashPassword } from '../src/auth.mjs';
+
+const R = { capacity: 10_000, perMs: 60_000 };
+const ADMIN_EMAIL = 'op@gemba.test';
+const ADMIN_PASSWORD = 'a-long-enough-operator-password';
+let app;
+let base;
+
+before(async () => {
+  app = createApp({
+    dbPath: ':memory:',
+    rules: loadRules(),
+    config: {
+      port: 0, host: '127.0.0.1', dbPath: ':memory:', dataDir: 'data', adminToken: 'admin-token',
+      limits: { askIp: R, askIdentity: R, signinIp: R, signinEmail: R, signupIp: R }, bankBin: '', bankAccount: '',
+      llm: { enabled: false, base: '', model: '', key: '', timeoutMs: 1000 }
+    }
+  });
+  upsertExpert(app.db, { slug: 'hung-qa', name: 'Hung', headline: 'Supervisor', topics: ['shift-management'], years: 20, rate_vnd: 800000, token: 'tok-hung' });
+  upsertExpert(app.db, { slug: 'demo-e', name: 'Demo Expert', headline: 'Sample', topics: ['shift-management'], years: 5, rate_vnd: 500000, token: 'demo-hung-7f3a91' });
+  app.rebuildIndex();
+  app.db.prepare('insert into users (email, name, password_hash, role, status, created_at) values (?, ?, ?, ?, ?, ?)')
+    .run(ADMIN_EMAIL, 'Operator', await hashPassword(ADMIN_PASSWORD), 'admin', 'active', new Date().toISOString());
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${app.server.address().port}`;
+});
+after(() => app.server.close());
+
+const cookieOf = (res) => (res.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+const post = (path, data = {}, cookie = '') => fetch(base + path, {
+  method: 'POST', redirect: 'manual',
+  headers: { 'content-type': 'application/x-www-form-urlencoded', ...(cookie ? { cookie } : {}) },
+  body: new URLSearchParams(data).toString()
+});
+const get = async (path, cookie = '') => (await fetch(base + path, { redirect: 'manual', headers: cookie ? { cookie } : {} })).text();
+const csrfOf = async (cookie) => /name="csrf" value="([^"]+)"/.exec(await get('/account', cookie))?.[1] ?? '';
+
+// An <input type=checkbox name=consent> with no `checked` attribute and `required`.
+function assertConsentBox(html, where) {
+  const m = /<input[^>]*name="consent"[^>]*>/.exec(html);
+  assert.ok(m, `${where}: has a consent checkbox`);
+  assert.match(m[0], /type="checkbox"/, where);
+  assert.match(m[0], /\brequired\b/, where);
+  assert.doesNotMatch(m[0], /\bchecked\b/, `${where}: unchecked by default`);
+  assert.match(html, /href="\/bao-mat"/, `${where}: links the privacy policy`);
+}
+
+test('every legal page renders, and the footer links to all four', async () => {
+  for (const slug of ['dieu-khoan', 'bao-mat', 'khieu-nai', 'cookie']) {
+    const res = await fetch(`${base}/${slug}`);
+    assert.equal(res.status, 200, slug);
+    assert.match(await res.text(), /<h1[^>]*>/, slug);
+  }
+  const home = await get('/');
+  for (const slug of ['dieu-khoan', 'bao-mat', 'khieu-nai', 'cookie']) assert.match(home, new RegExp(`<footer[\\s\\S]*href="/${slug}"`), `footer links /${slug}`);
+  assert.match(home, /id="operator-identity"/, 'the footer shows the operator identity');
+  assert.match(await get('/bao-mat'), /\[TÊN DOANH NGHIỆP\]/, 'unset values keep the bracketed placeholder');
+  assert.match(await get('/bao-mat'), /BẢN NHÁP/, 'the DRAFT banner is on until approved');
+  assert.match(await get('/bao-mat'), /href="\/cookie"/, 'the privacy policy links the cookie policy');
+});
+
+test('the cookie page names exactly the cookies the code sets', async () => {
+  const html = await get('/cookie');
+  for (const name of ['gemba_session', '__Host-gemba_session', 'gemba_claims', 'gemba_text', 'gemba_place']) assert.ok(html.includes(name), name);
+  assert.match(html, /không dùng cookie theo dõi hay quảng cáo/);
+});
+
+test('the sign-up form has an unchecked consent box, and a POST without it is rejected with the input kept', async () => {
+  assertConsentBox(await get('/signup'), '/signup');
+  const res = await post('/signup', { name: 'Lan', email: 'lan@example.com', password: 'a sentence of ten' });
+  assert.equal(res.status, 400);
+  const html = await res.text();
+  assert.match(html, /value="lan@example.com"/, 'the email is kept');
+  assert.match(html, /field-error/);
+  assert.equal(app.db.prepare('select count(*) n from users where email = ?').get('lan@example.com').n, 0);
+  const ok = await post('/signup', { consent: '1', name: 'Lan', email: 'lan@example.com', password: 'a sentence of ten' });
+  assert.equal(ok.status, 303);
+  const row = app.db.prepare('select consent_at, consent_version from users where email = ?').get('lan@example.com');
+  assert.ok(row.consent_at && row.consent_version, 'consent timestamp and policy version are recorded');
+});
+
+test('ask-a-practitioner and the booking forms need consent, keep input, and record it', async () => {
+  const asked = await post('/ask', { q: 'zzqx quark flux capacitor misaligned' });
+  const ref = asked.headers.get('location').split('/').pop();
+  const page = await get(`/q/${ref}`);
+  assertConsentBox(page.slice(page.indexOf('/ask-expert')), 'ask-expert');
+  assertConsentBox(page.slice(page.indexOf(`/q/${ref}/book`)), '/q/:ref/book');
+
+  const noConsent = await post(`/q/${ref}/ask-expert`, { asker: 'Thu', contact: 'thu@example.com' });
+  assert.equal(noConsent.status, 400);
+  assert.match(await noConsent.text(), /value="thu@example.com"/);
+  assert.equal(app.db.prepare('select status from questions where ref = ?').get(ref).status, 'open', 'not routed without consent');
+  await post(`/q/${ref}/ask-expert`, { consent: '1', asker: 'Thu', contact: 'thu@example.com' });
+  assert.ok(app.db.prepare('select consent_at from questions where ref = ?').get(ref).consent_at);
+
+  const data = { expert: 'hung-qa', minutes: '45', starts_at: '2030-06-03 09:00', asker: 'A', contact: 'a@b.vn', topic: 'shift-management', agenda: 'my agenda' };
+  const bad = await post(`/q/${ref}/book`, data);
+  assert.equal(bad.status, 400);
+  assert.match(await bad.text(), /my agenda/, 'the agenda is kept');
+  const bad2 = await post('/book', data);
+  assert.equal(bad2.status, 400);
+  assert.match(await bad2.text(), /value="a@b.vn"/);
+  assert.equal(app.db.prepare('select count(*) n from bookings').get().n, 0, 'no booking without consent');
+  assertConsentBox(await get('/experts'), '/experts');
+  const ok = await post('/book', { ...data, consent: '1' });
+  assert.equal(ok.status, 303);
+  const b = app.db.prepare('select consent_at, consent_version from bookings').get();
+  assert.ok(b.consent_at && b.consent_version);
+});
+
+test('operator values come from settings, and approval removes the draft banner', async () => {
+  const op = cookieOf(await post('/admin/login', { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }));
+  const csrf = await csrfOf(op);
+  const saved = await post('/admin/legal', { csrf, operator_name: 'Công ty Thử Nghiệm', llm_provider: 'ExampleGateway', processors: 'Host A\nMail B', legal_approved: '1' }, op);
+  assert.equal(saved.status, 303);
+  const html = await get('/bao-mat');
+  assert.match(html, /Công ty Thử Nghiệm/);
+  assert.match(html, /ExampleGateway/);
+  assert.match(html, /<li>Host A<\/li>/);
+  assert.doesNotMatch(html, /BẢN NHÁP/);
+  assert.match(html, /\[MST\]/, 'a value still unset keeps its placeholder');
+  await post('/admin/legal', { csrf }, op);
+});
+
+test('erasure strips identity, keeps the money row, and the audit log has no erased values', async () => {
+  const signup = await post('/signup', { consent: '1', name: 'Quân', email: 'quan@example.com', password: 'a sentence of ten' });
+  const cookie = cookieOf(signup);
+  const user = app.db.prepare('select id from users where email = ?').get('quan@example.com');
+  const csrf = await csrfOf(cookie);
+  const bk = await post('/book', { consent: '1', csrf, expert: 'hung-qa', minutes: '45', starts_at: '2030-07-03 09:00', asker: 'Quân', contact: 'quan@example.com', topic: 'shift-management', agenda: 'secret agenda' }, cookie);
+  const bref = bk.headers.get('location').split('/').pop();
+  const del = await post('/account/delete', { csrf, confirm: '1' }, cookie);
+  assert.equal(del.status, 303);
+  const u = app.db.prepare('select * from users where id = ?').get(user.id);
+  assert.equal(u.email, `erased-${user.id}@erased.invalid`);
+  assert.equal(u.status, 'erased');
+  const b = app.db.prepare('select * from bookings where ref = ?').get(bref);
+  assert.ok(!b.contact.includes('quan') && !b.asker.includes('Quân') && b.agenda === '');
+  assert.ok(b.price_vnd > 0 && b.payout_vnd > 0);
+  const events = app.db.prepare("select * from events where kind = 'erasure'").all().map((e) => `${e.ref} ${e.detail}`).join('\n');
+  assert.match(events, /scope=user/);
+  assert.doesNotMatch(events, /quan@example|Quân|secret agenda/);
+  assert.equal((await post('/signin', { email: 'quan@example.com', password: 'a sentence of ten' })).status === 303, false, 'cannot sign in after erasure');
+});
+
+test('an operator erases a question or booking contact for a signed-out asker', async () => {
+  const q = insertQuestion(app.db, { text: 'a question', asker: 'Ghost', contact: 'ghost@example.com' });
+  const out = eraseQuestionContact(app.db, q.ref, { actor: 'op' });
+  assert.ok(out.ok);
+  const row = app.db.prepare('select asker, contact, erased_at from questions where ref = ?').get(q.ref);
+  assert.deepEqual([row.asker, row.contact], ['', '']);
+  assert.ok(row.erased_at);
+  assert.equal(eraseBookingContact(app.db, 'B-none').ok, false);
+  assert.equal(eraseUser(app.db, 99999).ok, false);
+});
