@@ -32,6 +32,32 @@ import { t } from './i18n.mjs';
 import { renderMarkdown, markdownToText } from './markdown.mjs';
 import { sectionLabel, SECTION_ORDER, passageAround } from './reference.mjs';
 import { SETTING_SPECS, SETTING_KEYS } from './settings.mjs';
+import { LEGAL_FIELDS, LEGAL_KEYS } from './legal.mjs';
+
+// The operator's identity and the public-mode flag, pushed in by the server on each request (src/legal.mjs).
+// Module state rather than a parameter on every page: the footer on every page needs it.
+let LEGAL = {};
+let PUBLIC_MODE = false;
+export function setLegal(profile = {}, { publicMode = false } = {}) { LEGAL = profile ?? {}; PUBLIC_MODE = publicMode; }
+/** A configured legal value, escaped; or the bracketed placeholder while the operator has not set it. */
+const legalVal = (key) => (LEGAL[key] ? esc(LEGAL[key]) : esc(LEGAL_FIELDS[key].placeholder));
+const isDemoExpertRow = (e) => String(e?.token ?? '').startsWith('demo-');
+
+/** A separate, unchecked, required consent checkbox. Always rendered unchecked, even after an error. */
+function consentBox({ id, error = '', terms = false }) {
+  const links = terms
+    ? '<a href="/bao-mat">Chính sách bảo mật</a> và <a href="/dieu-khoan">Điều khoản sử dụng</a>'
+    : '<a href="/bao-mat">Chính sách bảo mật</a>';
+  return `<div class="field consent" lang="vi">
+  <label for="${esc(id)}"><input type="checkbox" id="${esc(id)}" name="consent" value="1" required${error ? ` aria-invalid="true" aria-describedby="${esc(id)}-err"` : ''}> Tôi đã đọc ${links} và đồng ý để Gemba xử lý thông tin của tôi cho mục đích nêu trên.</label>
+  ${error ? `<p class="field-error" id="${esc(id)}-err" role="alert">${icon('warn')} ${esc(error)}</p>` : ''}
+</div>`;
+}
+export const CONSENT_ERROR_VI = 'Bạn cần tích vào ô đồng ý để tiếp tục.';
+const PURPOSE_SIGNUP_VI = 'Email dùng để đăng nhập và gửi thông báo về câu hỏi và buổi tư vấn của bạn.';
+const PURPOSE_ASK_VI = 'Thông tin liên hệ chỉ dùng để chuyển câu trả lời của chuyên gia tới bạn.';
+const PURPOSE_BOOK_VI = 'Thông tin liên hệ dùng để gửi đường dẫn buổi tư vấn và xác nhận thanh toán.';
+
 
 export function esc(s) {
   return String(s ?? '')
@@ -645,7 +671,8 @@ ${head}
   </div>
   <div class="foot-base">
     <span>Gemba — a factory-knowledge platform, built in Vietnam.</span>
-    <span class="row tight-gap" lang="vi"><a href="/dieu-khoan">Điều khoản</a><a href="/bao-mat">Bảo mật</a><a href="/khieu-nai">Khiếu nại</a></span>
+    <span class="row tight-gap" lang="vi"><a href="/dieu-khoan">Điều khoản</a><a href="/bao-mat">Bảo mật</a><a href="/cookie">Cookie</a><a href="/khieu-nai">Khiếu nại</a></span>
+    <span class="small muted" lang="vi" id="operator-identity">${operatorLine()}</span>
     <span class="row tight-gap"><span>Prototype (v0.1): sample experts, no real transactions yet.</span><span>MIT licensed.</span></span>
   </div>
 </div></footer>
@@ -747,7 +774,7 @@ function expertCard(e, { compact = false, pricing = {} } = {}) {
   return `<article class="card">
   <div class="row tight-gap" style="flex-wrap:nowrap;gap:12px">
     <span class="avatar" aria-hidden="true">${esc(initialsOf(e.name))}</span>
-    <div><h3 style="margin:0">${esc(e.name)}</h3><p class="small muted" style="margin:0">${esc(e.headline)}</p></div>
+    <div><h3 style="margin:0">${esc(e.name)}${isDemoExpertRow(e) ? ' <span class="badge warn">Demo</span>' : ''}</h3><p class="small muted" style="margin:0">${esc(e.headline)}</p></div>
   </div>
   <p class="stack-sm" style="margin:0">${chips}</p>
   <p class="small muted" style="margin:0">${e.years ? `${esc(e.years)} years on the line` : 'Practitioner'}</p>
@@ -1009,7 +1036,7 @@ ${error && !bad ? `<div class="notice bad" role="alert">${icon('warn')} ${esc(er
 <form method="post" action="/signin" class="card">
   ${keep ? `<input type="hidden" name="keep" value="${esc(keep)}">` : ''}
   ${next ? `<input type="hidden" name="next" value="${esc(next)}">` : ''}
-  ${field({ id: 'email', label: 'Email', type: 'email', value: email, error: bad === 'email' ? error : '', autocomplete: 'username', attrs: 'required' })}
+  ${field({ id: 'email', label: 'Email', type: 'email', value: email, hint: PURPOSE_SIGNUP_VI, error: bad === 'email' ? error : '', autocomplete: 'username', attrs: 'required' })}
   ${field({ id: 'password', label: 'Password', type: 'password', error: bad === 'password' ? error : '', autocomplete: 'current-password', attrs: 'required' })}
   <button class="btn row" type="submit">${icon('lock')}${bi('signin_button', {}, { inline: true })}</button>
 </form>
@@ -1025,6 +1052,7 @@ ${error && !bad ? `<div class="notice bad" role="alert">${icon('warn')} ${esc(er
 }
 
 export function signUpPage({ name = '', email = '', error = '', field: bad = '', keep = '', user = null } = {}) {
+  const consentError = bad === 'consent' ? error : '';
   return layout({
     title: 'Create an account',
     user,
@@ -1041,6 +1069,7 @@ ${error && !bad ? `<div class="notice bad" role="alert">${icon('warn')} ${esc(er
   ${field({ id: 'name', label: 'Your name', value: name, hint: 'This is what a practitioner sees on a question you send them.', error: bad === 'name' ? error : '', autocomplete: 'name', attrs: 'required' })}
   ${field({ id: 'email', label: 'Email', type: 'email', value: email, error: bad === 'email' ? error : '', autocomplete: 'username', attrs: 'required' })}
   ${field({ id: 'password', label: 'Password', type: 'password', hint: 'At least 10 characters. A sentence you can remember beats a short one you cannot.', error: bad === 'password' ? error : '', autocomplete: 'new-password', attrs: 'required' })}
+  ${consentBox({ id: 'consent-signup', error: consentError, terms: true })}
   <button class="btn row" type="submit">${icon('account')}Create account</button>
 </form>
       <p class="muted">Already have one? <a href="/signin${keep ? `?keep=${encodeURIComponent(keep)}` : ''}">Sign in</a>.</p>
@@ -1145,6 +1174,14 @@ ${flash ? `<div class="notice ok" role="status">${icon('check')} ${esc(flash)}</
       <h2 style="font-size:24px">1:1 sessions you booked (${bookings.length})</h2>
       ${bookings.length ? `<ul class="plain">${bRows}</ul>` : '<p class="muted">No sessions booked. <a href="/experts">See the practitioners</a> and their rates.</p>'}
     </div>
+    <div class="card" id="delete-data">
+      <h2 style="font-size:24px">Delete my data</h2>
+      <p class="muted small">Removes your name and email, signs you out everywhere, and strips your identity from your questions and bookings. Financial records of paid sessions are kept for accounting without your identity. This cannot be undone. See the <a href="/bao-mat">privacy policy</a>.</p>
+      <form method="post" action="/account/delete">
+        <div class="field"><label for="confirm-delete"><input type="checkbox" id="confirm-delete" name="confirm" value="1" required> I understand my account will be erased and cannot be recovered.</label></div>
+        <button class="btn alt" type="submit">Delete my data</button>
+      </form>
+    </div>
     <p class="small muted">Signed in on ${sessions} device${sessions === 1 ? '' : 's'}. Signing out revokes this session server-side — the session is a row in the database, not a claim in the cookie.</p>
   </div>
 </section>`
@@ -1169,7 +1206,10 @@ export function modeLabel(mode) {
   return { label: 'answered from the library', badge: 'quoted from notes', ok: false };
 }
 
-export function questionPage({ q, aiCitations, answers, experts, routedNames = [], bankConfigured, user = null, claimed = false, nobody = false, url = '', text = 'normal', pricing = {} }) {
+export function questionPage({ q, aiCitations, answers, experts, routedNames = [], bankConfigured, user = null, claimed = false, nobody = false, url = '', text = 'normal', pricing = {}, formErr = null }) {
+  const fv = formErr?.values ?? {};
+  const askErr = formErr?.form === 'ask' ? formErr.error : '';
+  const bookErr = formErr?.form === 'book' ? formErr.error : '';
   // The stored contact (a phone number, an email) is the asker's. A page that can be shared by link
   // must not hand it to whoever holds the link, so it is prefilled only for the owner; anyone else
   // gets their own signed-in email, or an empty field.
@@ -1241,12 +1281,14 @@ ${cov
           escalation: `<form method="post" action="/q/${esc(q.ref)}/ask-expert" style="margin-top:var(--space-4)">
   <div class="field">
     <label for="asker">${L('contact_name')}</label>
-    <input id="asker" name="asker" value="${esc((claimed && q.asker) || (user?.name ?? ''))}">
+    <input id="asker" name="asker" value="${esc(fv.asker ?? ((claimed && q.asker) || (user?.name ?? '')))}">
   </div>
   <div class="field">
     <label for="contact">${L('contact_label')}</label>
-    <input id="contact" name="contact" value="${esc(contactValue)}" placeholder="…@gmail.com">
+    <input id="contact" name="contact" value="${esc(fv.contact ?? contactValue)}" placeholder="…@gmail.com" aria-describedby="contact-purpose">
+    <p class="hint" id="contact-purpose" lang="vi">${PURPOSE_ASK_VI}</p>
   </div>
+  ${consentBox({ id: 'consent-ask', error: askErr })}
   <p class="hint">${L('route_hint', { topic: topicLabel(q.topic) })}</p>
   <div class="actionbar"><button class="btn" type="submit">${icon('people')}${L('ask_practitioner')}</button><a class="btn alt" href="#share">${icon('arrow')}Share</a></div>
 </form>`
@@ -1279,10 +1321,11 @@ ${answerBlocks}
     </div>
     ${priceTable}
     <div class="form-row two">
-      <div class="field"><label for="starts_at">Proposed time (Vietnam time, UTC+7)</label><input id="starts_at" name="starts_at" type="datetime-local" step="1800" required aria-describedby="starts_at-hint"><p class="hint" id="starts_at-hint">The practitioner confirms it before you pay.</p></div>
-      <div class="field"><label for="contact2">Contact for the meeting link</label><input id="contact2" name="contact" value="${esc(contactValue)}" required></div>
+      <div class="field"><label for="starts_at">Proposed time (Vietnam time, UTC+7)</label><input id="starts_at" name="starts_at" type="datetime-local" step="1800" required value="${esc(fv.starts_at ?? '')}" aria-describedby="starts_at-hint"><p class="hint" id="starts_at-hint">The practitioner confirms it before you pay.</p></div>
+      <div class="field"><label for="contact2">Contact for the meeting link</label><input id="contact2" name="contact" value="${esc(fv.contact ?? contactValue)}" required aria-describedby="contact2-purpose"><p class="hint" id="contact2-purpose" lang="vi">${PURPOSE_BOOK_VI}</p></div>
     </div>
-    <div class="field"><label for="agenda">What you want to solve in the session</label><textarea id="agenda" name="agenda">${esc(q.text.slice(0, 300))}</textarea></div>
+    <div class="field"><label for="agenda">What you want to solve in the session</label><textarea id="agenda" name="agenda">${esc(fv.agenda ?? q.text.slice(0, 300))}</textarea></div>
+    ${consentBox({ id: 'consent-book', error: bookErr, terms: true })}
     <p class="stack-sm" style="margin:0"><button class="btn" type="submit">Create the booking</button>
     <span class="muted small">${bankConfigured ? 'You will get transfer instructions and a booking code.' : 'No receiving account is configured — the booking stays pending with no transfer instructions.'}</span></p>
   </form>`
@@ -1699,10 +1742,13 @@ export function howItWorksPage({ user = null, pricing = {} } = {}) {
   });
 }
 
-export function expertListPage({ experts, topics, user = null, pricing = {} }) {
+export function expertListPage({ experts, topics, user = null, pricing = {}, formErr = null }) {
   const cards = experts
     .map(
-      (e) => `<article class="card" id="${esc(e.slug)}" style="margin:0">
+      (e) => {
+        const fv = formErr?.slug === e.slug ? formErr.values ?? {} : {};
+        const err = formErr?.slug === e.slug ? formErr.error : '';
+        return `<article class="card" id="${esc(e.slug)}" style="margin:0">
     <div class="row tight-gap" style="flex-wrap:nowrap;gap:12px">
       <span class="avatar" aria-hidden="true">${esc(initialsOf(e.name))}</span>
       <div><h3 style="margin:0">${esc(e.name)}</h3><p class="small muted" style="margin:0">${esc(e.headline)}</p></div>
@@ -1715,19 +1761,21 @@ export function expertListPage({ experts, topics, user = null, pricing = {} }) {
       <div class="form-row two">
         <div class="field"><label for="m-${esc(e.slug)}">Duration</label><select id="m-${esc(e.slug)}" name="minutes">
           ${durationOptions(sessionOptions(e.rate_vnd, pricing))}</select></div>
-        <div class="field"><label for="s-${esc(e.slug)}">Proposed time (Vietnam time, UTC+7)</label><input id="s-${esc(e.slug)}" name="starts_at" type="datetime-local" step="1800" required aria-describedby="sh-${esc(e.slug)}"><p class="hint" id="sh-${esc(e.slug)}">The practitioner confirms it before you pay.</p></div>
+        <div class="field"><label for="s-${esc(e.slug)}">Proposed time (Vietnam time, UTC+7)</label><input id="s-${esc(e.slug)}" name="starts_at" type="datetime-local" step="1800" required value="${esc(fv.starts_at ?? '')}" aria-describedby="sh-${esc(e.slug)}"><p class="hint" id="sh-${esc(e.slug)}">The practitioner confirms it before you pay.</p></div>
       </div>
       <div class="form-row two">
-        <div class="field"><label for="n-${esc(e.slug)}">Your name</label><input id="n-${esc(e.slug)}" name="asker" value="${esc(user?.name ?? '')}" required></div>
-        <div class="field"><label for="c-${esc(e.slug)}">Email / phone</label><input id="c-${esc(e.slug)}" name="contact" value="${esc(user?.email ?? '')}" required></div>
+        <div class="field"><label for="n-${esc(e.slug)}">Your name</label><input id="n-${esc(e.slug)}" name="asker" value="${esc(fv.asker ?? user?.name ?? '')}" required></div>
+        <div class="field"><label for="c-${esc(e.slug)}">Email / phone</label><input id="c-${esc(e.slug)}" name="contact" value="${esc(fv.contact ?? user?.email ?? '')}" required aria-describedby="cp-${esc(e.slug)}"><p class="hint" id="cp-${esc(e.slug)}" lang="vi">${PURPOSE_BOOK_VI}</p></div>
       </div>
       <div class="field"><label for="a-${esc(e.slug)}">What you need to solve</label>
-        <textarea id="a-${esc(e.slug)}" name="agenda" placeholder="For example: a 12-person assembly line, output drops in the afternoon — where should I start looking?"></textarea></div>
+        <textarea id="a-${esc(e.slug)}" name="agenda" placeholder="For example: a 12-person assembly line, output drops in the afternoon — where should I start looking?">${esc(fv.agenda ?? '')}</textarea></div>
       <div class="field"><label for="t-${esc(e.slug)}">Topic</label>
         <select id="t-${esc(e.slug)}" name="topic">${topics.map(([s, l]) => `<option value="${esc(s)}">${esc(l)}</option>`).join('')}</select></div>
+      ${consentBox({ id: `consent-${e.slug}`, error: err, terms: true })}
       <p class="push"><button class="btn" type="submit">${icon('money')}Create the booking</button></p>
     </form>
-  </article>`
+  </article>`;
+      }
     )
     .join('');
   return layout({
@@ -1752,7 +1800,7 @@ export function expertListPage({ experts, topics, user = null, pricing = {} }) {
         <p class="eyebrow">Practitioners</p>
         <h2>Answering pays, at the rate you publish</h2>
         <p class="lead">Your rate is published. A session splits into a ${termsOf(pricing).pct}% platform fee and your payout. The buyer transfers the full price to the operator's bank account with the booking reference in the note; the operator confirms it and pays you your share.</p>
-        <p><a class="link-cta" href="/c/demo-hung-7f3a91">Open a practitioner desk (sample) ${icon('arrow')}</a></p>
+        ${PUBLIC_MODE ? '' : `<p><a class="link-cta" href="/c/demo-hung-7f3a91">Open a practitioner desk (sample) ${icon('arrow')}</a></p>`}
       </div>
       <div class="card" style="margin:0">
         <h3>Write, or be interviewed</h3>
@@ -1918,6 +1966,7 @@ const ADMIN_NAV = [
   ['/admin/accounts', 'Accounts', 'account'],
   ['/admin/invites', 'Invitations', 'book'],
   ['/admin/settings', 'Settings', 'rules'],
+  ['/admin/legal', 'Legal', 'rules'],
   ['/admin/audit', 'Audit', 'clock']
 ];
 
@@ -2701,13 +2750,15 @@ export function offlinePage() {
 // product does not invent a company name, a tax code or a statute. A lawyer reviews these before they bind anyone.
 const LEGAL_BANNER_VI = 'BẢN NHÁP — chưa được luật sư xem xét. Không có giá trị pháp lý cho đến khi được phê duyệt.';
 const LEGAL_BANNER_EN = 'DRAFT — not yet reviewed by counsel. It has no legal effect until it is approved.';
-const OPERATOR_ID_VI = '<p><strong>Đơn vị vận hành:</strong> [TÊN DOANH NGHIỆP] · <strong>Mã số thuế:</strong> [MST] · <strong>Địa chỉ:</strong> [ĐỊA CHỈ] · <strong>Email liên hệ:</strong> [EMAIL]</p>';
+const operatorLine = () => `<strong>Đơn vị vận hành:</strong> ${legalVal('operator_name')} · <strong>MST:</strong> ${legalVal('operator_tax')} · <strong>Địa chỉ:</strong> ${legalVal('operator_address')} · <strong>Email:</strong> ${legalVal('operator_email')} · <strong>Hotline:</strong> ${legalVal('operator_hotline')}`;
+const operatorId = () => `<p>${operatorLine()}</p>`;
+const processorList = () => (LEGAL.processors ? `<ul>${LEGAL.processors.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : `<p>${legalVal('processors')}</p>`);
 
 export const LEGAL_PAGES = {
   'dieu-khoan': {
     title: 'Điều khoản sử dụng',
     en: 'Terms of use',
-    body: `${OPERATOR_ID_VI}
+    body: () => `${operatorId()}
 <h2>1. Dịch vụ là gì</h2>
 <p>Gemba trả lời câu hỏi về sản xuất từ các ghi chú đã được công bố của những người từng điều hành dây chuyền, kèm trích dẫn. Nếu thư viện không đủ cơ sở, hệ thống từ chối trả lời thay vì đoán, và đề nghị chuyển câu hỏi tới một chuyên gia hoặc đặt một buổi tư vấn 1:1.</p>
 <h2>2. Câu trả lời chỉ mang tính tham khảo</h2>
@@ -2717,7 +2768,7 @@ export const LEGAL_PAGES = {
 <h2>4. Thanh toán</h2>
 <p>Thanh toán bằng chuyển khoản ngân hàng theo hướng dẫn trên trang đặt lịch. Bạn chuyển toàn bộ số tiền vào tài khoản ngân hàng của đơn vị vận hành, kèm mã đặt lịch. Một buổi chỉ được coi là đã thanh toán khi người vận hành đối chiếu sao kê ngân hàng.</p>
 <h2>5. Hoàn tiền</h2>
-<p>Nếu một buổi bị hủy sau khi bạn đã thanh toán, nền tảng ghi nhận số tiền phải hoàn và người vận hành chuyển lại cho bạn, rồi đánh dấu đã gửi. Buổi bị chuyên gia từ chối trước khi thanh toán thì không phát sinh khoản nào. [THỜI HẠN HOÀN TIỀN — luật sư xác nhận]</p>
+<p>Nếu một buổi bị hủy sau khi bạn đã thanh toán, nền tảng ghi nhận số tiền phải hoàn và người vận hành chuyển lại cho bạn, rồi đánh dấu đã gửi. Buổi bị chuyên gia từ chối trước khi thanh toán thì không phát sinh khoản nào. ${legalVal('refund_deadline')}</p>
 <h2>6. Nội dung do chuyên gia viết</h2>
 <p>Mọi ghi chú và câu trả lời đều qua bước kiểm tra trước khi công bố: không tên khách hàng, không số liệu riêng của nhà máy, không số điện thoại. Chuyên gia chịu trách nhiệm xác nhận mình có quyền công bố nội dung.</p>
 <h2>7. Thay đổi và liên hệ</h2>
@@ -2726,31 +2777,57 @@ export const LEGAL_PAGES = {
   'bao-mat': {
     title: 'Chính sách bảo mật',
     en: 'Privacy policy',
-    body: `${OPERATOR_ID_VI}
+    body: () => `${operatorId()}
 <h2>1. Chúng tôi thu thập gì</h2>
 <ul>
   <li><strong>Tên</strong> bạn nhập khi hỏi hoặc đăng ký (không bắt buộc khi hỏi).</li>
   <li><strong>Thông tin liên hệ</strong> (email hoặc số điện thoại) để gửi câu trả lời hoặc đường dẫn buổi tư vấn.</li>
   <li><strong>Nội dung câu hỏi</strong> và, với buổi tư vấn, nội dung bạn muốn giải quyết.</li>
-  <li><strong>Cookie phiên</strong> để giữ bạn đăng nhập, và cookie xác nhận câu hỏi bạn đã đặt khi chưa có tài khoản. Chúng tôi không dùng cookie quảng cáo.</li>
+  <li><strong>Cookie phiên</strong> để giữ bạn đăng nhập, và cookie xác nhận câu hỏi bạn đã đặt khi chưa có tài khoản. Chúng tôi không dùng cookie quảng cáo hay theo dõi; xem <a href="/cookie">Chính sách cookie</a>.</li>
 </ul>
 <h2>2. Dùng để làm gì</h2>
 <p>Để trả lời câu hỏi, chuyển câu hỏi tới chuyên gia bạn chọn gửi, đặt lịch, gửi thông báo về câu hỏi hoặc buổi tư vấn của bạn, và vận hành dịch vụ. Số điện thoại và liên hệ của bạn không hiển thị với người chỉ có đường dẫn câu hỏi.</p>
 <h2>3. Ai nhìn thấy</h2>
-<p>Câu hỏi bạn chọn gửi tới chuyên gia được chuyển cho chuyên gia đó. Khi bật tính năng trả lời bằng mô hình ngôn ngữ, nội dung câu hỏi được gửi tới nhà cung cấp mô hình để soạn câu trả lời. [DANH SÁCH BÊN XỬ LÝ — cần bổ sung]</p>
+<p>Câu hỏi bạn chọn gửi tới chuyên gia được chuyển cho chuyên gia đó. Khi bật tính năng trả lời bằng mô hình ngôn ngữ, nội dung câu hỏi được gửi tới nhà cung cấp mô hình ${legalVal('llm_provider')} để soạn câu trả lời; nhà cung cấp này có thể đặt máy chủ ngoài lãnh thổ Việt Nam, nên đây có thể là việc chuyển dữ liệu ra nước ngoài. Chúng tôi không dùng công cụ phân tích hay quảng cáo của bên thứ ba.</p>
+<p><strong>Các bên xử lý dữ liệu:</strong></p>
+${processorList()}
 <h2>4. Thời gian lưu giữ</h2>
-<p>[THỜI HẠN LƯU TRỮ — luật sư xác nhận]. Bạn có thể yêu cầu xóa câu hỏi và dữ liệu liên hệ của mình qua email ở trên.</p>
+<p>${legalVal('retention_period')}. Bạn có thể yêu cầu xóa câu hỏi và dữ liệu liên hệ của mình qua email ở trên.</p>
 <h2>5. Thanh toán</h2>
 <p>Chúng tôi không lưu thông tin thẻ hay tài khoản ngân hàng của bạn; thanh toán là chuyển khoản trực tiếp.</p>
 <h2>6. Quyền của bạn</h2>
-<p>Bạn có quyền xem, sửa và yêu cầu xóa dữ liệu của mình. Gửi yêu cầu tới địa chỉ email ở trên hoặc theo <a href="/khieu-nai">quy trình khiếu nại</a>.</p>`
+<p>Bạn có quyền xem, sửa và yêu cầu xóa dữ liệu của mình. Gửi yêu cầu tới địa chỉ email ở trên hoặc theo <a href="/khieu-nai">quy trình khiếu nại</a>.</p>
+<ul>
+  <li><strong>Có tài khoản:</strong> vào trang <a href="/account">tài khoản</a> và chọn “Xóa dữ liệu của tôi”; tên, email và thông tin liên hệ trên câu hỏi, buổi tư vấn của bạn sẽ được ẩn danh hóa.</li>
+  <li><strong>Không có tài khoản:</strong> gửi email tới địa chỉ liên hệ ở trên, ghi mã câu hỏi (X-…) hoặc mã đặt lịch (B-…); người vận hành sẽ xóa tên và thông tin liên hệ gắn với mã đó.</li>
+  <li>Các bản ghi tài chính của buổi tư vấn (số tiền, mã, thời điểm) được giữ lại theo nhu cầu kế toán, nhưng không còn gắn với danh tính của bạn.</li>
+</ul>`
+  },
+  cookie: {
+    title: 'Chính sách cookie',
+    en: 'Cookie policy',
+    body: () => `${operatorId()}
+<h2>1. Cookie chúng tôi đặt</h2>
+<p>Đây là toàn bộ cookie mà Gemba đặt. Chúng tôi <strong>không dùng cookie theo dõi hay quảng cáo</strong>, không có công cụ phân tích của bên thứ ba.</p>
+<table>
+  <thead><tr><th>Tên</th><th>Mục đích</th><th>Thời hạn</th><th>Thiết yếu</th></tr></thead>
+  <tbody>
+    <tr><td><code>gemba_session</code> (qua HTTPS: <code>__Host-gemba_session</code>)</td><td>Giữ bạn đăng nhập. Chỉ đặt khi bạn đăng nhập hoặc tạo tài khoản.</td><td>Tối đa 30 ngày; hết hạn sớm hơn nếu không hoạt động; xóa khi đăng xuất.</td><td>Có</td></tr>
+    <tr><td><code>gemba_claims</code></td><td>Nhớ rằng trình duyệt này là nơi đã đặt một câu hỏi khi chưa có tài khoản, để chỉ bạn thấy tên và liên hệ trên câu hỏi đó.</td><td>30 ngày</td><td>Có</td></tr>
+    <tr><td><code>gemba_text</code></td><td>Nhớ cỡ chữ bạn chọn. Chỉ đặt khi bạn đổi cỡ chữ.</td><td>1 năm</td><td>Không (tùy chọn do bạn chọn)</td></tr>
+    <tr><td><code>gemba_place</code></td><td>Nhớ vị trí bạn đã đánh dấu trong một ghi chú. Chỉ đặt khi bạn bấm lưu vị trí.</td><td>1 năm</td><td>Không (tùy chọn do bạn chọn)</td></tr>
+  </tbody>
+</table>
+<p>Tất cả đều là cookie của chính Gemba (first-party), có thuộc tính HttpOnly và SameSite=Lax. Bạn có thể xóa chúng trong trình duyệt bất cứ lúc nào; việc đó chỉ khiến bạn phải đăng nhập lại hoặc chọn lại tùy chọn.</p>
+<h2>2. Liên quan</h2>
+<p>Xem <a href="/bao-mat">Chính sách bảo mật</a> về dữ liệu cá nhân.</p>`
   },
   'khieu-nai': {
     title: 'Quy trình khiếu nại',
     en: 'Complaints',
-    body: `${OPERATOR_ID_VI}
+    body: () => `${operatorId()}
 <h2>1. Gửi khiếu nại</h2>
-<p>Gửi email tới [EMAIL KHIẾU NẠI] kèm mã câu hỏi (dạng X-…) hoặc mã đặt lịch (dạng B-…), và mô tả ngắn điều đã xảy ra. Không gửi mật khẩu.</p>
+<p>Gửi email tới ${legalVal('complaints_email')} kèm mã câu hỏi (dạng X-…) hoặc mã đặt lịch (dạng B-…), và mô tả ngắn điều đã xảy ra. Không gửi mật khẩu.</p>
 <h2>2. Thời gian phản hồi</h2>
 <p>Chúng tôi xác nhận đã nhận trong vòng [SỐ] ngày làm việc và trả lời nội dung trong vòng [SỐ] ngày làm việc. (Dự thảo đề xuất: 2 và 5 ngày làm việc — luật sư xác nhận.)</p>
 <h2>3. Các trường hợp thường gặp</h2>
@@ -2766,16 +2843,17 @@ export const LEGAL_PAGES = {
 export function legalPage({ slug, user = null }) {
   const page = LEGAL_PAGES[slug];
   if (!page) return null;
+  const banner = LEGAL.legal_approved ? '' : `<div class="notice warn" role="note">${icon('warn')} <div><strong lang="vi">${esc(LEGAL_BANNER_VI)}</strong><br><span lang="en" class="small">${esc(LEGAL_BANNER_EN)}</span></div></div>`;
   return layout({
     title: page.title,
     user,
     body: `<section class="tight" style="padding:var(--space-7) 0">
   <div class="wrap narrow">
-    <div class="notice warn" role="note">${icon('warn')} <div><strong lang="vi">${esc(LEGAL_BANNER_VI)}</strong><br><span lang="en" class="small">${esc(LEGAL_BANNER_EN)}</span></div></div>
+    ${banner}
     <article lang="vi" class="prose">
       <h1 style="font-size:clamp(28px,3.6vw,42px)">${esc(page.title)}</h1>
       <p class="muted small" lang="en">${esc(page.en)}. Vietnamese draft; the English above is the only English on this page.</p>
-      ${page.body}
+      ${page.body()}
     </article>
   </div>
 </section>`
@@ -2798,5 +2876,36 @@ export function errorPage({ code, message, user = null, lead = '', retry = '' })
     <p class="row center-cta" style="margin-top:var(--space-5)">${retry ? `<a class="btn" href="${esc(retry)}">${bi('error_back', {}, { inline: true })}</a>` : ''}<a class="btn${retry ? ' alt' : ''}" href="/">${icon('ask')}Ask a question</a><a class="btn alt" href="/library">${icon('book')}Read the notes</a></p>
   </div>
 </section>`
+  });
+}
+
+/** Operator identity for the legal pages, the "legal pages approved" switch, and the erasure forms. */
+export function adminLegalPage({ admin, values = {}, flash = '', error = '' }) {
+  const inputs = LEGAL_KEYS.map((key) => {
+    const spec = LEGAL_FIELDS[key];
+    const control = spec.multiline
+      ? `<textarea id="legal-${key}" name="${key}" rows="4">${esc(values[key] ?? '')}</textarea>`
+      : `<input id="legal-${key}" name="${key}" value="${esc(values[key] ?? '')}">`;
+    return `<div class="field"><label for="legal-${key}">${esc(spec.label)}</label>${control}<p class="hint">Empty shows ${esc(spec.placeholder)} on the public pages. Environment fallback: ${esc(spec.env)}.</p></div>`;
+  }).join('');
+  return adminShell({
+    admin, active: '/admin/legal', title: 'Legal pages and data requests', eyebrow: 'Operator console', flash,
+    body: `
+<section class="tight"><div class="wrap narrow">
+  ${error ? `<div class="notice bad" role="alert">${icon('warn')} ${esc(error)}</div>` : ''}
+  <form method="post" action="/admin/legal" class="card">
+    ${inputs}
+    <div class="field"><label for="legal-approved"><input type="checkbox" id="legal-approved" name="legal_approved" value="1"${values.legal_approved ? ' checked' : ''}> Legal pages approved by counsel (hides the DRAFT banner)</label></div>
+    <div class="row"><button class="btn" type="submit">${icon('check')}Save</button></div>
+  </form>
+  <form method="post" action="/admin/erase" class="card">
+    <h2 style="font-size:22px">Erase personal data</h2>
+    <p class="muted small">Blanks name, email, contact and asker. Booking money rows are kept without the identity. The audit log records the scope, never the erased values.</p>
+    <div class="field"><label for="erase-scope">What to erase</label>
+      <select id="erase-scope" name="scope"><option value="user">An account (user id)</option><option value="question">A question's asker and contact (X-… ref)</option><option value="booking">A booking's contact (B-… ref)</option></select></div>
+    <div class="field"><label for="erase-target">User id or reference</label><input id="erase-target" name="target" required></div>
+    <button class="btn alt" type="submit">Erase</button>
+  </form>
+</div></section>`
   });
 }
