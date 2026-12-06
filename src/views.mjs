@@ -48,8 +48,15 @@ function consentBox({ id, error = '', terms = false }) {
   const links = terms
     ? '<a href="/bao-mat">Chính sách bảo mật</a> và <a href="/dieu-khoan">Điều khoản sử dụng</a>'
     : '<a href="/bao-mat">Chính sách bảo mật</a>';
+  // The policy links live in their own paragraph, not inside the <label>: a link inside a label is
+  // measured as a control-sized tap target (the CI `ui` job fails eight rows on /signup and /experts),
+  // while a link inside a sentence is text WCAG exempts. The checkbox still points at the paragraph
+  // through aria-describedby, so a screen reader reads the policy statement with the box, and the
+  // error paragraph stays linked too when there is one.
+  const described = error ? `${id}-policy ${id}-err` : `${id}-policy`;
   return `<div class="field consent" lang="vi">
-  <label for="${esc(id)}"><input type="checkbox" id="${esc(id)}" name="consent" value="1" required${error ? ` aria-invalid="true" aria-describedby="${esc(id)}-err"` : ''}> Tôi đã đọc ${links} và đồng ý để Gemba xử lý thông tin của tôi cho mục đích nêu trên.</label>
+  <label for="${esc(id)}"><input type="checkbox" id="${esc(id)}" name="consent" value="1" required${error ? ' aria-invalid="true"' : ''} aria-describedby="${esc(described)}"> Tôi đồng ý để Gemba xử lý thông tin của tôi cho mục đích nêu trên.</label>
+  <p class="hint" id="${esc(id)}-policy">Tôi đã đọc ${links}.</p>
   ${error ? `<p class="field-error" id="${esc(id)}-err" role="alert">${icon('warn')} ${esc(error)}</p>` : ''}
 </div>`;
 }

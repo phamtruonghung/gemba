@@ -904,6 +904,10 @@ export function expertsForTopic(db, topic) {
   return rows
     .map((r) => ({ ...r, topics: JSON.parse(r.topics || '[]') }))
     .filter((r) => r.topics.includes(topic))
+    // Routing and the "routed to" names on /q/:ref read this list, not listExperts(), so the demo
+    // filter has to be here too: otherwise a public question is routed to a demo practitioner and
+    // their identity is rendered on the public page.
+    .filter((r) => !(publicMode && isDemoExpert(r)))
     .sort((a, b) => a.id - b.id);
 }
 
@@ -1434,9 +1438,21 @@ export function eraseUser(db, userId, { actor = '' } = {}) {
     db.prepare('delete from sessions where user_id = ?').run(u.id);
     const qs = db.prepare(`update questions set asker = '', contact = '', claim_hash = '', erased_at = ? where user_id = ? or lower(contact) = ?`).run(at, u.id, mail);
     const bs = db.prepare(`update bookings set asker = ?, contact = ?, agenda = '', erased_at = ? where user_id = ? or lower(contact) = ?`).run(GONE, GONE, at, u.id, mail);
+    // A practitioner's own row is identity too: leaving experts.name/headline/bio in place left the
+    // real name, the public profile and the desk live after "delete my data" (users.name became
+    // [đã xóa] while the expert row did not). Blank the profile copy, take the row off the public
+    // surface (status 'erased' is not 'active', so expertByToken refuses the desk) and rotate the
+    // desk token so re-activating the row cannot resurrect the old link. The payout blockers above
+    // already refuse an erasure while money is open.
+    const desks = db.prepare('select id from experts where user_id = ?').all(u.id);
+    let exs = 0;
+    for (const d of desks) {
+      exs += db.prepare(`update experts set name = ?, headline = '', bio = '', status = 'erased', token = ? where id = ?`)
+        .run(GONE, `erased-${d.id}`, d.id).changes;
+    }
     try { db.prepare('delete from outbox where lower(to_addr) = ?').run(mail); } catch { /* no outbox table on an old file */ }
-    logEvent(db, 'erasure', `user=${u.id}`, `actor=${actor} scope=user fields=name,email,password,asker,contact,agenda questions=${qs.changes} bookings=${bs.changes}`);
-    return { ok: true };
+    logEvent(db, 'erasure', `user=${u.id}`, `actor=${actor} scope=user fields=name,email,password,asker,contact,agenda,experts.name,experts.headline,experts.bio,experts.token questions=${qs.changes} bookings=${bs.changes} experts=${exs}`);
+    return { ok: true, experts: exs };
   });
 }
 

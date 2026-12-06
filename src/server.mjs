@@ -231,8 +231,16 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
   // container mounted, a different one — an empty corpus with no error anywhere.) Tests pass
   // ':memory:' explicitly; createApp({ dbPath }) still overrides for them.
   const db = dbm.openDb(dbPath ?? config.dbPath);
+  // Public mode has to be known before the retrieval index is built: publishedNotes() runs the demo
+  // filter at query time, so an index built while publicMode was still false happily held demo-origin
+  // notes, and /api/ask answered from them on a public deployment (rebuildIndex only fired on note
+  // mutations). Set it here, remember what the index was built with, and rebuild when a request
+  // changes the mode (the env is read per request).
+  const initialPublicMode = config.publicMode ?? isPublicMode();
+  dbm.setPublicMode(initialPublicMode);
   const limiter = createLimiter(config.limits ?? DEFAULT_LIMITS);
   const llmTier = createTierProbe({ now });
+  let indexPublicMode = initialPublicMode;
   let index = buildIndex(dbm.publishedNotes(db));
   // The worker's source and version are fixed at start: the version hashes the template, views.mjs and
   // public/, so a deploy that changes any of them gives clients a new cache name and drops the old ones.
@@ -254,6 +262,7 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
   });
   const rebuildIndex = () => {
     index = buildIndex(dbm.publishedNotes(db));
+    indexPublicMode = dbm.isPublicDb();
     return index;
   };
 
@@ -343,6 +352,9 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
     // The operator identity and the public-mode flag the pages render with (src/legal.mjs); read per request, so a saved change shows at once.
     const publicMode = config.publicMode ?? isPublicMode();
     dbm.setPublicMode(publicMode);
+    // The env can change under a long-running process (a deploy flips GEMBA_PUBLIC); the index was
+    // built for the previous value, so rebuild before anything reads it.
+    if (publicMode !== indexPublicMode) rebuildIndex();
     views.setLegal(loadLegal(db), { publicMode });
     const url = new URL(req.url, `http://${req.headers.host ?? 'localhost'}`);
     const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -1284,7 +1296,9 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
         text,
         plant_type: form.plant_type ?? '',
         asker: String(form.asker ?? '').trim() || account?.name || '',
-        contact: String(form.contact ?? '').trim() || account?.email || '',
+        // No consent box on this path, so no contact is collected here: a hand-posted `contact` used
+        // to be stored with consent_at NULL. Contact is attached on the question page, where the box is.
+        contact: account?.email || '',
         topic: form.topic ?? '',
         user_id: account?.id ?? null,
         claim_hash: claim ? sha256(claim) : ''
@@ -1342,10 +1356,14 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
       if (form.consent !== '1') {
         return send(400, questionView(q, { formErr: { form: 'ask', error: views.CONSENT_ERROR_VI, values: { asker: String(form.asker ?? ''), contact: String(form.contact ?? '') } } }));
       }
-      db.prepare('update questions set consent_at = ?, consent_version = ? where ref = ?').run(new Date().toISOString(), CONSENT_VERSION, ref);
-      // Anyone may send a question on to a practitioner, but only its owner may attach a contact to it.
-      if (q.contact === '' && (form.contact ?? '') && ownerOf(q, account, cookies)) {
-        db.prepare('update questions set contact = ?, asker = ? where ref = ?').run(String(form.contact), String(form.asker ?? ''), ref);
+      // Anyone may send a question on to a practitioner, but only its owner may attach a contact to it,
+      // and the consent belongs on the row only when its owner gave it: a stranger forwarding someone
+      // else's question used to write that row's consent timestamp for them.
+      if (ownerOf(q, account, cookies)) {
+        db.prepare('update questions set consent_at = ?, consent_version = ? where ref = ?').run(new Date().toISOString(), CONSENT_VERSION, ref);
+        if (q.contact === '' && (form.contact ?? '')) {
+          db.prepare('update questions set contact = ?, asker = ? where ref = ?').run(String(form.contact), String(form.asker ?? ''), ref);
+        }
       }
       const result = escalate()(ref, form.contact);
       return redirect(result?.nobody ? `/q/${ref}?nobody=1` : `/q/${ref}`);

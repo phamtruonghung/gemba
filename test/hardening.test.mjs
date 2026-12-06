@@ -378,12 +378,15 @@ test('a ref is 80 random bits in a bank-safe alphabet, with no date and no share
 test('a stranger holding a ref does not get the asker, the contact or the account', async () => {
   const s = await start(roomy);
   try {
-    const asked = await post(s.base, '/ask', { q: 'why does the sealing station jam every morning?', asker: 'Thu', contact: 'victim@plant.vn' });
+    const asked = await post(s.base, '/ask', { q: 'why does the sealing station jam every morning?', asker: 'Thu' });
     assert.equal(asked.status, 303);
     const ref = refOf(asked);
     const claimCookie = cookieOf(asked);
     assert.match(claimCookie, /^gemba_claims=/);
     assert.match(asked.headers.get('set-cookie'), /HttpOnly/);
+    // The home ask box takes no contact, so the asker gives one on the question page, where the consent
+    // box is. Only the browser that asked can do it, and only with the box ticked.
+    await post(s.base, `/q/${ref}/ask-expert`, { consent: '1', asker: 'Thu', contact: 'victim@plant.vn' }, claimCookie);
 
     const stranger = await (await fetch(`${s.base}/api/question/${ref}`)).json();
     assert.equal(stranger.contact, undefined);
@@ -426,7 +429,7 @@ test('the homepage no longer lists what people asked', async () => {
 test('signing up with a stranger\'s ref claims nothing; the browser that asked, or the email it gave, does', async () => {
   const s = await start(roomy);
   try {
-    const asked = await post(s.base, '/ask', { q: 'how do we stop the label printer skipping?', asker: 'Victim', contact: 'victim@plant.vn' });
+    const asked = await post(s.base, '/ask', { q: 'how do we stop the label printer skipping?', asker: 'Victim' });
     const ref = refOf(asked);
     const row = () => s.app.db.prepare('select user_id, claim_hash from questions where ref = ?').get(ref);
     assert.ok(row().claim_hash, 'a hash of the claim is stored, never the claim');
@@ -443,7 +446,12 @@ test('signing up with a stranger\'s ref claims nothing; the browser that asked, 
     assert.ok(row().user_id);
     assert.equal(row().claim_hash, '', 'a claimed question has no claim left');
 
-    const second = refOf(await post(s.base, '/ask', { q: 'what is the changeover order for the filler?', asker: 'Mai', contact: 'mai@plant.vn' }));
+    const secondAsk = await post(s.base, '/ask', { q: 'what is the changeover order for the filler?', asker: 'Mai' });
+    const second = refOf(secondAsk);
+    // The home ask box collects no contact and carries no consent box, so a question gets its contact on
+    // its own page, where the box is. From there the email a visitor gave still claims it at signup.
+    await post(s.base, `/q/${second}/ask-expert`, { consent: '1', asker: 'Mai', contact: 'mai@plant.vn' }, cookieOf(secondAsk));
+    assert.equal(s.app.db.prepare('select contact from questions where ref = ?').get(second).contact, 'mai@plant.vn');
     const byEmail = await post(s.base, '/signup', { consent: '1', name: 'Mai', email: 'MAI@plant.vn', password: 'a-long-enough-password', keep: second });
     assert.equal(byEmail.headers.get('location'), `/q/${second}`);
     assert.ok(s.app.db.prepare('select user_id from questions where ref = ?').get(second).user_id);

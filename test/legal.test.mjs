@@ -49,7 +49,12 @@ function assertConsentBox(html, where) {
   assert.match(m[0], /type="checkbox"/, where);
   assert.match(m[0], /\brequired\b/, where);
   assert.doesNotMatch(m[0], /\bchecked\b/, `${where}: unchecked by default`);
+  assert.match(m[0], /aria-describedby="[^"]*-policy/, `${where}: links the box to the policy sentence`);
   assert.match(html, /href="\/bao-mat"/, `${where}: links the privacy policy`);
+  // The policy anchors sit in their own paragraph. Inside the <label> they measured as 16px tap
+  // targets and the CI `ui` job failed every /signup and /experts row (light and dark, both widths).
+  assert.match(html, /<p class="hint" id="[^"]+-policy">Tôi đã đọc <a href="\/bao-mat">/, `${where}: policy sentence is its own paragraph`);
+  assert.ok(!/<label[^>]*>[^<]*<a href="\/bao-mat"/.test(html), `${where}: no link inside the label`);
 }
 
 test('every legal page renders, and the footer links to all four', async () => {
@@ -88,6 +93,9 @@ test('the sign-up form has an unchecked consent box, and a POST without it is re
 
 test('ask-a-practitioner and the booking forms need consent, keep input, and record it', async () => {
   const asked = await post('/ask', { q: 'zzqx quark flux capacitor misaligned' });
+  // The claim cookie is what makes this browser the question's owner, and only the owner's consent is
+  // recorded on the row (a stranger forwarding someone else's question must not write their consent).
+  const claim = cookieOf(asked);
   const ref = asked.headers.get('location').split('/').pop();
   const page = await get(`/q/${ref}`);
   assertConsentBox(page.slice(page.indexOf('/ask-expert')), 'ask-expert');
@@ -97,7 +105,7 @@ test('ask-a-practitioner and the booking forms need consent, keep input, and rec
   assert.equal(noConsent.status, 400);
   assert.match(await noConsent.text(), /value="thu@example.com"/);
   assert.equal(app.db.prepare('select status from questions where ref = ?').get(ref).status, 'open', 'not routed without consent');
-  await post(`/q/${ref}/ask-expert`, { consent: '1', asker: 'Thu', contact: 'thu@example.com' });
+  await post(`/q/${ref}/ask-expert`, { consent: '1', asker: 'Thu', contact: 'thu@example.com' }, claim);
   assert.ok(app.db.prepare('select consent_at from questions where ref = ?').get(ref).consent_at);
 
   const data = { expert: 'hung-qa', minutes: '45', starts_at: '2030-06-03 09:00', asker: 'A', contact: 'a@b.vn', topic: 'shift-management', agenda: 'my agenda' };
