@@ -189,7 +189,7 @@ test('an invitation works once, expires, and cannot mint an operator', async () 
 });
 
 test('only a practitioner account reaches the desk, and an asker does not', async () => {
-  const asker = await post('/signup', { name: 'An Asker', email: 'asker@gemba.test', password: 'a-long-enough-password' });
+  const asker = await post('/signup', { consent: '1', name: 'An Asker', email: 'asker@gemba.test', password: 'a-long-enough-password' });
   const desk = await get('/desk', cookieOf(asker));
   assert.equal(desk.status, 303, 'an asker has no desk to be sent to');
   assert.match(desk.headers.get('location'), /\/(signin|experts)/);
@@ -245,7 +245,7 @@ test('when every practitioner is paused, a question waits and says so — a paus
     })).json();
     assert.equal(asked.coverage, 'thin');
 
-    const esc = await post(`/q/${asked.ref}/ask-expert`, { asker: 'Thu', contact: 'thu@example.com' });
+    const esc = await post(`/q/${asked.ref}/ask-expert`, { consent: '1', asker: 'Thu', contact: 'thu@example.com' });
     assert.equal(esc.status, 303);
     assert.match(esc.headers.get('location'), /\?nobody=1$/);
     const stored = app.db.prepare('select * from questions where ref = ?').get(asked.ref);
@@ -258,7 +258,7 @@ test('when every practitioner is paused, a question waits and says so — a paus
     const other = app.db.prepare("select * from experts where topics not like ?").all(`%${stored.topic}%`)[0];
     assert.ok(other, 'there is a practitioner who does not cover the question\'s topic');
     app.db.prepare('update experts set accept_questions = 1 where id = ?').run(other.id);
-    await post(`/q/${asked.ref}/ask-expert`, { asker: 'Thu', contact: 'thu@example.com' });
+    await post(`/q/${asked.ref}/ask-expert`, { consent: '1', asker: 'Thu', contact: 'thu@example.com' });
     const routed = app.db.prepare('select * from questions where ref = ?').get(asked.ref);
     assert.equal(routed.status, 'routed');
     assert.equal(routed.expert_id, other.id, 'routed to the one practitioner who is accepting');

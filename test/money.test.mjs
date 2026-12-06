@@ -81,7 +81,7 @@ const row = (ref) => app.db.prepare('select * from bookings where ref = ?').get(
 const count = () => app.db.prepare('select count(*) as n from bookings').get().n;
 
 let day = 1;
-const book = (extra = {}) => post('/book', {
+const book = (extra = {}) => post('/book', { consent: '1',
   expert: 'hung-qa', minutes: '45', asker: 'A Client', contact: 'client@example.com',
   agenda: 'Line stops at shift change', topic: 'shift-management',
   starts_at: `2031-01-${String(day++).padStart(2, '0')} 09:00`, ...extra

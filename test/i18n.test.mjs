@@ -46,7 +46,7 @@ test('a Vietnamese question page refuses, offers a practitioner, and routes in V
   assert.ok(!html.includes('Ask a practitioner'), 'no English beside it on a Vietnamese question');
   assert.match(html, /<html lang="en"/, 'the root language is left alone: the text-size preference matches it literally');
 
-  await fetch(`${base}/q/${ref}/ask-expert`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'contact=a%40b.vn', redirect: 'manual' });
+  await fetch(`${base}/q/${ref}/ask-expert`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'consent=1&contact=a%40b.vn', redirect: 'manual' });
   assert.ok((await page(`/q/${ref}`)).includes('Đã gửi tới 1 chuyên gia phụ trách chủ đề này'));
 });
 
@@ -80,7 +80,7 @@ test('a question is stored with the language it was asked in', async () => {
 test('the booking page speaks the language of the question it came from, with money as 520.000 ₫', async () => {
   const qref = thin('vi', 'Khi nào tôi phải thay khuôn dập?');
   const res = await fetch(`${base}/q/${qref}/book`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ expert: 'hung-qa', minutes: '45', starts_at: '2031-06-02 09:00', asker: 'Lan', contact: 'lan@plant.vn' }) });
+    body: new URLSearchParams({ consent: '1', expert: 'hung-qa', minutes: '45', starts_at: '2031-06-02 09:00', asker: 'Lan', contact: 'lan@plant.vn' }) });
   const loc = res.headers.get('location');
   assert.equal(app.db.prepare('select lang from bookings where ref = ?').get(loc.split('/').pop()).lang, 'vi');
   const html = await page(loc);

@@ -432,19 +432,19 @@ test('signing up with a stranger\'s ref claims nothing; the browser that asked, 
     assert.ok(row().claim_hash, 'a hash of the claim is stored, never the claim');
     assert.ok(!asked.headers.get('set-cookie').includes(row().claim_hash));
 
-    const thief = await post(s.base, '/signup', { name: 'Thief', email: 'thief@evil.test', password: 'a-long-enough-password', keep: ref });
+    const thief = await post(s.base, '/signup', { consent: '1', name: 'Thief', email: 'thief@evil.test', password: 'a-long-enough-password', keep: ref });
     assert.equal(thief.status, 303);
     assert.equal(thief.headers.get('location'), '/account', 'no cookie, no claim: the redirect is the account page');
     assert.equal(row().user_id, null);
     assert.ok(!(await (await fetch(`${s.base}/account`, { headers: { cookie: cookieOf(thief) } })).text()).includes(ref));
 
-    const mine = await post(s.base, '/signup', { name: 'Victim', email: 'other@plant.vn', password: 'a-long-enough-password', keep: ref }, cookieOf(asked));
+    const mine = await post(s.base, '/signup', { consent: '1', name: 'Victim', email: 'other@plant.vn', password: 'a-long-enough-password', keep: ref }, cookieOf(asked));
     assert.equal(mine.headers.get('location'), `/q/${ref}`);
     assert.ok(row().user_id);
     assert.equal(row().claim_hash, '', 'a claimed question has no claim left');
 
     const second = refOf(await post(s.base, '/ask', { q: 'what is the changeover order for the filler?', asker: 'Mai', contact: 'mai@plant.vn' }));
-    const byEmail = await post(s.base, '/signup', { name: 'Mai', email: 'MAI@plant.vn', password: 'a-long-enough-password', keep: second });
+    const byEmail = await post(s.base, '/signup', { consent: '1', name: 'Mai', email: 'MAI@plant.vn', password: 'a-long-enough-password', keep: second });
     assert.equal(byEmail.headers.get('location'), `/q/${second}`);
     assert.ok(s.app.db.prepare('select user_id from questions where ref = ?').get(second).user_id);
   } finally {
@@ -470,7 +470,7 @@ test('a stranger can send a question to a practitioner but cannot plant a contac
     const ref = refOf(await post(s.base, '/ask', { q: 'unanswerable seasonal labour contracts outside the plant', asker: 'Anon' }));
     const row = () => s.app.db.prepare('select contact, asker, status from questions where ref = ?').get(ref);
     assert.equal(row().contact, '');
-    const planted = await post(s.base, `/q/${ref}/ask-expert`, { asker: 'Mallory', contact: 'mallory@evil.test' });
+    const planted = await post(s.base, `/q/${ref}/ask-expert`, { consent: '1', asker: 'Mallory', contact: 'mallory@evil.test' });
     assert.equal(planted.status, 303);
     assert.equal(row().status, 'routed', 'the escalation itself still happens');
     assert.equal(row().contact, '');
@@ -710,7 +710,7 @@ async function signedIn(s, { email = 'csrf@plant.vn', role = 'asker' } = {}) {
   return { cookie, csrf: /name="csrf" value="([^"]+)"/.exec(html)?.[1] };
 }
 const seedExpert = (s) => upsertExpert(s.app.db, { slug: 'csrf-e', name: 'Csrf E', headline: 'h', topics: ['tpm'], years: 5, rate_vnd: 600000, token: 'tok-csrf' });
-const bookData = { expert: 'csrf-e', minutes: '45', starts_at: '2030-06-03T09:00', asker: 'A', contact: 'a@b.vn', topic: 'tpm' };
+const bookData = { consent: '1', expert: 'csrf-e', minutes: '45', starts_at: '2030-06-03T09:00', asker: 'A', contact: 'a@b.vn', topic: 'tpm' };
 
 test('a signed-in POST without the CSRF token is 403 with a way back, and changes nothing', async () => {
   const s = await start(roomy);
@@ -724,9 +724,9 @@ test('a signed-in POST without the CSRF token is 403 with a way back, and change
     assert.match(page, /<a [^>]*href=/);
     assert.match(page, /Nothing was changed/);
     assert.equal(s.app.db.prepare('select count(*) n from bookings').get().n, 0, 'no booking row');
-    const wrong = await post(s.base, '/book', { ...bookData, csrf: 'x'.repeat(csrf.length) }, cookie);
+    const wrong = await post(s.base, '/book', { consent: '1', ...bookData, csrf: 'x'.repeat(csrf.length) }, cookie);
     assert.equal(wrong.status, 403);
-    const ok = await post(s.base, '/book', { ...bookData, csrf }, cookie);
+    const ok = await post(s.base, '/book', { consent: '1', ...bookData, csrf }, cookie);
     assert.equal(ok.status, 303);
     assert.equal(s.app.db.prepare('select count(*) n from bookings').get().n, 1);
     assert.equal(s.app.db.prepare("select count(*) n from events where kind = 'csrf_refused'").get().n, 2);

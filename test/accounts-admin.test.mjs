@@ -72,14 +72,14 @@ const get = (path, cookie = '') => fetch(base + path, { redirect: 'manual', head
 const asOperator = async () => cookieOf(await post('/admin/login', { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }));
 const userBy = (email) => app.db.prepare('select * from users where email = ?').get(email);
 const idOf = (email) => userBy(email).id;
-const signUp = (name, email) => post('/signup', { name, email, password: PW });
+const signUp = (name, email) => post('/signup', { consent: '1', name, email, password: PW });
 
 // Each booking takes its own day: one practitioner cannot be in two open bookings at the same time.
 let nextDay = 1;
 /** Book a session the way a client does, and return its ref. */
 async function bookSession(minutes = 45) {
   const day = String(nextDay++).padStart(2, '0');
-  const res = await post('/book', {
+  const res = await post('/book', { consent: '1',
     expert: 'hung-qa', minutes: String(minutes), asker: 'A Client', contact: 'client@example.com',
     agenda: 'Line stops at shift change', starts_at: `2030-11-${day} 09:00`, topic: 'shift-management'
   });
