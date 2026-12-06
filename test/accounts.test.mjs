@@ -142,7 +142,7 @@ test('auth: the forwarded protocol is what decides "secure", not the socket', ()
 // --- over HTTP -------------------------------------------------------------
 
 test('accounts: sign up sets a session, and the account page is that person’s page', async () => {
-  const res = await post('/signup', { name: 'Lan', email: 'lan@example.com', password: 'a sentence of ten' });
+  const res = await post('/signup', { consent: '1', name: 'Lan', email: 'lan@example.com', password: 'a sentence of ten' });
   assert.equal(res.status, 303);
   assert.equal(res.headers.get('location'), '/account');
   const cookie = cookieOf(res);
@@ -156,14 +156,14 @@ test('accounts: sign up sets a session, and the account page is that person’s 
 });
 
 test('accounts: the same email cannot be registered twice', async () => {
-  await post('/signup', { name: 'First', email: 'dup@example.com', password: 'a sentence of ten' });
-  const res = await post('/signup', { name: 'Second', email: 'DUP@example.com', password: 'a sentence of ten' });
+  await post('/signup', { consent: '1', name: 'First', email: 'dup@example.com', password: 'a sentence of ten' });
+  const res = await post('/signup', { consent: '1', name: 'Second', email: 'DUP@example.com', password: 'a sentence of ten' });
   assert.equal(res.status, 409);
   assert.match(await res.text(), /already an account with that email/i);
 });
 
 test('accounts: a bad password and an unknown email give the same answer', async () => {
-  await post('/signup', { name: 'Third', email: 'third@example.com', password: 'a sentence of ten' });
+  await post('/signup', { consent: '1', name: 'Third', email: 'third@example.com', password: 'a sentence of ten' });
   const wrongPassword = await post('/signin', { email: 'third@example.com', password: 'definitely not it' });
   const noSuchUser = await post('/signin', { email: 'nobody@example.com', password: 'definitely not it' });
   assert.equal(wrongPassword.status, 401);
@@ -175,7 +175,7 @@ test('accounts: a bad password and an unknown email give the same answer', async
 });
 
 test('accounts: a short password is refused at sign-up with the error next to the field', async () => {
-  const res = await post('/signup', { name: 'Shorty', email: 'shorty@example.com', password: 'short' });
+  const res = await post('/signup', { consent: '1', name: 'Shorty', email: 'shorty@example.com', password: 'short' });
   assert.equal(res.status, 400);
   const html = await res.text();
   assert.match(html, /at least 10 characters/);
@@ -208,7 +208,7 @@ test('accounts: a guest is offered the sign-in, a signed-in person is told it is
 });
 
 test('accounts: asking while signed in files the question under the account', async () => {
-  const signup = await post('/signup', { name: 'Owner', email: 'owner@example.com', password: 'a sentence of ten' });
+  const signup = await post('/signup', { consent: '1', name: 'Owner', email: 'owner@example.com', password: 'a sentence of ten' });
   const cookie = cookieOf(signup);
   const asked = await post('/ask', { q: 'what should an andon agreement say?', asker: '' }, cookie);
   const ref = asked.headers.get('location').split('/').pop();
@@ -218,7 +218,7 @@ test('accounts: asking while signed in files the question under the account', as
 });
 
 test('accounts: sign out revokes the session server-side, not just the cookie', async () => {
-  const signup = await post('/signup', { name: 'Going', email: 'going@example.com', password: 'a sentence of ten' });
+  const signup = await post('/signup', { consent: '1', name: 'Going', email: 'going@example.com', password: 'a sentence of ten' });
   const cookie = cookieOf(signup);
   assert.equal((await fetch(`${base}/account`, { headers: { cookie } })).status, 200);
 

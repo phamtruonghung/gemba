@@ -47,7 +47,7 @@ test('a question link does not hand the asker contact to a stranger', async () =
 });
 
 test('a signed-in stranger is prefilled with their own email, never the asker contact', async () => {
-  const signup = await form('/signup', { name: 'Pat', email: 'pat@example.com', password: 'a sentence of ten' });
+  const signup = await form('/signup', { consent: '1', name: 'Pat', email: 'pat@example.com', password: 'a sentence of ten' });
   const cookie = signup.headers.get('set-cookie').split(';')[0];
   const html = await (await fetch(`${base}/q/${ref}`, { headers: { cookie } })).text();
   assert.ok(!html.includes(CONTACT));
@@ -200,7 +200,7 @@ test('a guest page is gzipped and revalidates with an ETag; the bytes are the sa
 });
 
 test('a page that knows who you are is never compressed or tagged (BREACH: token beside typed text)', async () => {
-  const signup = await form('/signup', { name: 'Gz', email: 'gz@example.com', password: 'a sentence of ten' });
+  const signup = await form('/signup', { consent: '1', name: 'Gz', email: 'gz@example.com', password: 'a sentence of ten' });
   const cookie = signup.headers.get('set-cookie').split(';')[0];
   const res = await raw('/account', { cookie, 'accept-encoding': 'gzip' });
   assert.equal(res.status, 200);

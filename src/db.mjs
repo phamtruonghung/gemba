@@ -248,6 +248,12 @@ export function migrate(db) {
   // The language a question was asked in ('vi' | 'en'); a booking carries the language of the question it came from.
   addColumn('questions', 'lang', "lang text not null default 'en'");
   addColumn('bookings', 'lang', "lang text not null default 'en'");
+  // Consent at collection and erasure (docs/legal/pre-public-checklist.md #6-#8). Additive: an older row has no consent on record.
+  for (const table of ['users', 'questions', 'bookings']) {
+    addColumn(table, 'consent_at', 'consent_at text');
+    addColumn(table, 'consent_version', "consent_version text not null default ''");
+    addColumn(table, 'erased_at', 'erased_at text');
+  }
   // One-time, keyed on the file's own schema version: before this revision `sessions.id` held the
   // cookie value and `password_resets.token` held the link value themselves. Every lookup now hashes
   // what the request presented, so those rows can never match again — and they are exactly the rows
@@ -349,10 +355,10 @@ export function logEvent(db, kind, ref = '', detail = '') {
 /** The one shape a user is ever handed to the views: never the password hash. */
 export const publicUser = (u) => (u ? { id: u.id, email: u.email, name: u.name, role: u.role ?? 'asker', status: u.status ?? 'active', created_at: u.created_at } : null);
 
-export function createUser(db, { email, name, password_hash, role = 'asker', status = 'active' }) {
+export function createUser(db, { email, name, password_hash, role = 'asker', status = 'active', consent_at = null, consent_version = '' }) {
   const info = db
-    .prepare('insert into users (email, name, password_hash, role, status, created_at) values (?, ?, ?, ?, ?, ?)')
-    .run(String(email).trim().toLowerCase(), name, password_hash, role, status, nowIso());
+    .prepare('insert into users (email, name, password_hash, role, status, created_at, consent_at, consent_version) values (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(String(email).trim().toLowerCase(), name, password_hash, role, status, nowIso(), consent_at, consent_version);
   return userById(db, Number(info.lastInsertRowid));
 }
 
@@ -898,13 +904,24 @@ export function expertsForTopic(db, topic) {
   return rows
     .map((r) => ({ ...r, topics: JSON.parse(r.topics || '[]') }))
     .filter((r) => r.topics.includes(topic))
+    // Routing and the "routed to" names on /q/:ref read this list, not listExperts(), so the demo
+    // filter has to be here too: otherwise a public question is routed to a demo practitioner and
+    // their identity is rendered on the public page.
+    .filter((r) => !(publicMode && isDemoExpert(r)))
     .sort((a, b) => a.id - b.id);
 }
+
+// GEMBA_PUBLIC=1 (src/legal.mjs): demo practitioners and demo-origin notes stay out of public pages.
+let publicMode = false;
+export const setPublicMode = (on) => { publicMode = Boolean(on); };
+export const isPublicDb = () => publicMode;
+export const isDemoExpert = (e) => String(e?.token ?? '').startsWith('demo-');
 
 export function listExperts(db) {
   return db
     .prepare(`select * from experts where status = 'active' order by years desc, id`)
     .all()
+    .filter((r) => !(publicMode && isDemoExpert(r)))
     .map((r) => ({ ...r, topics: JSON.parse(r.topics || '[]') }));
 }
 
@@ -947,14 +964,15 @@ export function pruneSeedNotes(db, keepSlugs) {
 }
 
 export function publishedNotes(db) {
-  return db.prepare(`select * from notes where status = 'published' order by id`).all();
+  return db.prepare(`select * from notes where status = 'published'${publicMode ? " and origin <> 'demo'" : ''} order by id`).all();
 }
 
 export const LIBRARY_PAGE_SIZE = 50;
 
 /** One page of the library, with the topic filter in the query rather than applied to every note. */
 export function publishedNotesPage(db, { topic = '', limit = LIBRARY_PAGE_SIZE, offset = 0 } = {}) {
-  const where = topic ? `status = 'published' and topic = ?` : `status = 'published'`;
+  const base = publicMode ? "status = 'published' and origin <> 'demo'" : "status = 'published'";
+  const where = topic ? `${base} and topic = ?` : base;
   const args = topic ? [topic] : [];
   const total = db.prepare(`select count(*) n from notes where ${where}`).get(...args).n;
   const notes = db.prepare(`select * from notes where ${where} order by id limit ? offset ?`).all(...args, limit, offset);
@@ -978,9 +996,9 @@ export function notesForExpert(db, expertId) {
 export function insertQuestion(db, q) {
   const ref = q.ref ?? makeRef('X');
   db.prepare(
-    `insert into questions (ref, asker, contact, plant_type, topic, text, ai_answer, ai_citations, ai_coverage, ai_mode, ai_missing, status, user_id, claim_hash, lang, created_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`
-  ).run(ref, q.asker ?? '', q.contact ?? '', q.plant_type ?? '', q.topic ?? 'other', q.text, q.ai_answer ?? '', JSON.stringify(q.ai_citations ?? []), q.ai_coverage ?? 'thin', q.ai_mode ?? '', q.ai_missing ?? '', q.user_id ?? null, q.claim_hash ?? '', q.lang === 'vi' ? 'vi' : 'en', nowIso());
+    `insert into questions (ref, asker, contact, plant_type, topic, text, ai_answer, ai_citations, ai_coverage, ai_mode, ai_missing, status, user_id, claim_hash, lang, created_at, consent_at, consent_version)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`
+  ).run(ref, q.asker ?? '', q.contact ?? '', q.plant_type ?? '', q.topic ?? 'other', q.text, q.ai_answer ?? '', JSON.stringify(q.ai_citations ?? []), q.ai_coverage ?? 'thin', q.ai_mode ?? '', q.ai_missing ?? '', q.user_id ?? null, q.claim_hash ?? '', q.lang === 'vi' ? 'vi' : 'en', nowIso(), q.consent_at ?? null, q.consent_version ?? '');
   return questionByRef(db, ref);
 }
 
@@ -1187,9 +1205,9 @@ export function createBookingOnce(db, b) {
     const ref = b.ref ?? makeRef('B');
     try {
       db.prepare(
-        `insert into bookings (ref, expert_id, asker, contact, topic, agenda, starts_at, minutes, price_vnd, fee_vnd, payout_vnd, status, user_id, lang, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?)`
-      ).run(ref, b.expert_id, b.asker, b.contact, b.topic ?? '', b.agenda ?? '', b.starts_at, b.minutes, b.price_vnd, b.fee_vnd, b.payout_vnd, b.user_id ?? null, b.lang === 'vi' ? 'vi' : 'en', nowIso());
+        `insert into bookings (ref, expert_id, asker, contact, topic, agenda, starts_at, minutes, price_vnd, fee_vnd, payout_vnd, status, user_id, lang, created_at, consent_at, consent_version)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?, ?)`
+      ).run(ref, b.expert_id, b.asker, b.contact, b.topic ?? '', b.agenda ?? '', b.starts_at, b.minutes, b.price_vnd, b.fee_vnd, b.payout_vnd, b.user_id ?? null, b.lang === 'vi' ? 'vi' : 'en', nowIso(), b.consent_at ?? null, b.consent_version ?? '');
     } catch (err) {
       if (/constraint/i.test(String(err.message))) return { ok: false, error: SLOT_TAKEN(b.expert_name) };
       throw err;
@@ -1374,4 +1392,92 @@ export function stats(db) {
     bookings: one('select count(*) n from bookings'),
     paid: one(`select count(*) n from bookings where status in ('paid','completed')`)
   };
+}
+
+// --- erasure (data-subject rights) ---------------------------------------------------------------------------
+// Personal fields are blanked, financial rows stay (accounting needs the amounts and refs, not the person).
+// The audit event names the scope and the fields, never the erased values.
+const GONE = '[đã xóa]';
+
+/**
+ * What the operator still needs from an account before its identity can go: open or paid bookings, a
+ * refund owed and not yet sent, and (for a practitioner) a payout not yet made. Strings carry refs only.
+ */
+export function erasureBlockers(db, userId) {
+  const u = userById(db, userId);
+  if (!u) return [];
+  const mail = String(u.email).toLowerCase();
+  const out = [];
+  const mine = db.prepare('select * from bookings where user_id = ? or lower(contact) = ?').all(u.id, mail);
+  for (const b of mine) out.push(...bookingBlockers(b));
+  const ex = db.prepare('select id from experts where user_id = ?').all(u.id);
+  for (const e of ex) {
+    for (const b of db.prepare('select * from bookings where expert_id = ?').all(e.id)) {
+      if (b.status === 'completed' && !b.payout_paid_at && b.payout_vnd > 0) out.push(`${b.ref}: payout not yet paid`);
+      else if (['requested', 'awaiting_payment', 'paid'].includes(b.status)) out.push(`${b.ref}: session still open (practitioner)`);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** The reasons one booking must keep its identity for now. */
+export function bookingBlockers(b) {
+  if (['requested', 'awaiting_payment', 'paid'].includes(b.status)) return [`${b.ref}: booking ${b.status === 'requested' ? 'pending' : b.status === 'awaiting_payment' ? 'confirmed' : 'paid'}, not yet completed`];
+  if (b.status === 'cancelled' && b.refund_vnd > 0 && !b.refunded_at) return [`${b.ref}: refund owed and not yet sent`];
+  return [];
+}
+
+/** Anonymise an account: name, email, password, sessions, and the identity on its questions and bookings. */
+export function eraseUser(db, userId, { actor = '' } = {}) {
+  return tx(db, () => {
+    const u = userById(db, userId);
+    if (!u) return { ok: false, error: 'No such account.' };
+    const at = nowIso();
+    const mail = String(u.email).toLowerCase();
+    db.prepare(`update users set name = ?, email = ?, password_hash = '!', status = 'erased', erased_at = ? where id = ?`).run(GONE, `erased-${u.id}@erased.invalid`, at, u.id);
+    db.prepare('delete from sessions where user_id = ?').run(u.id);
+    const qs = db.prepare(`update questions set asker = '', contact = '', claim_hash = '', erased_at = ? where user_id = ? or lower(contact) = ?`).run(at, u.id, mail);
+    const bs = db.prepare(`update bookings set asker = ?, contact = ?, agenda = '', erased_at = ? where user_id = ? or lower(contact) = ?`).run(GONE, GONE, at, u.id, mail);
+    // A practitioner's own row is identity too: leaving experts.name/headline/bio in place left the
+    // real name, the public profile and the desk live after "delete my data" (users.name became
+    // [đã xóa] while the expert row did not). Blank the profile copy, take the row off the public
+    // surface (status 'erased' is not 'active', so expertByToken refuses the desk) and rotate the
+    // desk token so re-activating the row cannot resurrect the old link. The payout blockers above
+    // already refuse an erasure while money is open.
+    const desks = db.prepare('select id from experts where user_id = ?').all(u.id);
+    let exs = 0;
+    for (const d of desks) {
+      exs += db.prepare(`update experts set name = ?, headline = '', bio = '', status = 'erased', token = ? where id = ?`)
+        .run(GONE, `erased-${d.id}`, d.id).changes;
+    }
+    try { db.prepare('delete from outbox where lower(to_addr) = ?').run(mail); } catch { /* no outbox table on an old file */ }
+    logEvent(db, 'erasure', `user=${u.id}`, `actor=${actor} scope=user fields=name,email,password,asker,contact,agenda,experts.name,experts.headline,experts.bio,experts.token questions=${qs.changes} bookings=${bs.changes} experts=${exs}`);
+    return { ok: true, experts: exs };
+  });
+}
+
+/** Blank the asker and contact on one question (a signed-out asker's request). */
+export function eraseQuestionContact(db, ref, { actor = '' } = {}) {
+  const q = questionByRef(db, ref);
+  if (!q) return { ok: false, error: 'No such question.' };
+  const mail = String(q.contact).trim().toLowerCase();
+  tx(db, () => {
+    db.prepare(`update questions set asker = '', contact = '', claim_hash = '', erased_at = ? where ref = ?`).run(nowIso(), ref);
+    if (mail) { try { db.prepare('delete from outbox where lower(to_addr) = ?').run(mail); } catch { /* none */ } }
+    logEvent(db, 'erasure', ref, `actor=${actor} scope=question fields=asker,contact`);
+  });
+  return { ok: true };
+}
+
+/** Strip the identity from a booking and keep its money columns. */
+export function eraseBookingContact(db, ref, { actor = '' } = {}) {
+  const b = bookingByRef(db, ref);
+  if (!b) return { ok: false, error: 'No such booking.' };
+  const mail = String(b.contact).trim().toLowerCase();
+  tx(db, () => {
+    db.prepare(`update bookings set asker = ?, contact = ?, agenda = '', erased_at = ? where ref = ?`).run(GONE, GONE, nowIso(), ref);
+    if (mail) { try { db.prepare('delete from outbox where lower(to_addr) = ?').run(mail); } catch { /* none */ } }
+    logEvent(db, 'erasure', ref, `actor=${actor} scope=booking fields=asker,contact,agenda`);
+  });
+  return { ok: true };
 }

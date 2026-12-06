@@ -16,6 +16,7 @@ import { questionAt, draftNoteFromInterview, slugify, SCRIPT } from './interview
 import { loadSettings, checkSettings, saveSettings, SETTING_KEYS } from './settings.mjs';
 import { checkExpert, checkInvite, checkInviteAcceptance, checkMeetingUrl } from './experts.mjs';
 import * as views from './views.mjs';
+import { loadLegal, saveLegal, CONSENT_VERSION, isPublicMode } from './legal.mjs';
 import { securityHeaders, stampNonce, nonceFor, randomNonce } from './hardening.mjs';
 import { cachePolicy, buildServiceWorker, MANIFEST, PUBLIC_DIR } from './pwa.mjs';
 import { serveStatic } from './static.mjs';
@@ -163,6 +164,8 @@ export function loadConfig(env = process.env) {
     sendmailPath: merged.GEMBA_SENDMAIL || '',
     mailFrom: merged.GEMBA_MAIL_FROM || 'Gemba <gemba@localhost>',
     operatorEmail: merged.GEMBA_OPERATOR_EMAIL || '',
+    // GEMBA_PUBLIC=1: demo practitioners and demo-origin notes are hidden from public pages (src/legal.mjs).
+    publicMode: isPublicMode(merged),
     llm: llmConfig(merged)
   };
 }
@@ -228,8 +231,16 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
   // container mounted, a different one — an empty corpus with no error anywhere.) Tests pass
   // ':memory:' explicitly; createApp({ dbPath }) still overrides for them.
   const db = dbm.openDb(dbPath ?? config.dbPath);
+  // Public mode has to be known before the retrieval index is built: publishedNotes() runs the demo
+  // filter at query time, so an index built while publicMode was still false happily held demo-origin
+  // notes, and /api/ask answered from them on a public deployment (rebuildIndex only fired on note
+  // mutations). Set it here, remember what the index was built with, and rebuild when a request
+  // changes the mode (the env is read per request).
+  const initialPublicMode = config.publicMode ?? isPublicMode();
+  dbm.setPublicMode(initialPublicMode);
   const limiter = createLimiter(config.limits ?? DEFAULT_LIMITS);
   const llmTier = createTierProbe({ now });
+  let indexPublicMode = initialPublicMode;
   let index = buildIndex(dbm.publishedNotes(db));
   // The worker's source and version are fixed at start: the version hashes the template, views.mjs and
   // public/, so a deploy that changes any of them gives clients a new cache name and drops the old ones.
@@ -251,6 +262,7 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
   });
   const rebuildIndex = () => {
     index = buildIndex(dbm.publishedNotes(db));
+    indexPublicMode = dbm.isPublicDb();
     return index;
   };
 
@@ -337,6 +349,13 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
   const nonceSecret = randomBytes(32);
 
   async function handle(req, res, body) {
+    // The operator identity and the public-mode flag the pages render with (src/legal.mjs); read per request, so a saved change shows at once.
+    const publicMode = config.publicMode ?? isPublicMode();
+    dbm.setPublicMode(publicMode);
+    // The env can change under a long-running process (a deploy flips GEMBA_PUBLIC); the index was
+    // built for the previous value, so rebuild before anything reads it.
+    if (publicMode !== indexPublicMode) rebuildIndex();
+    views.setLegal(loadLegal(db), { publicMode });
     const url = new URL(req.url, `http://${req.headers.host ?? 'localhost'}`);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const method = req.method ?? 'GET';
@@ -573,7 +592,7 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
     }
     if (path === '/offline' && method === 'GET') return send(200, views.offlinePage());
     // Terms, privacy and complaints, in Vietnamese: drafts marked for counsel (src/views.mjs LEGAL_PAGES).
-    const legalMatch = /^\/(dieu-khoan|bao-mat|khieu-nai)$/.exec(path);
+    const legalMatch = /^\/(dieu-khoan|bao-mat|khieu-nai|cookie)$/.exec(path);
     if (legalMatch && (method === 'GET' || method === 'HEAD')) return send(200, views.legalPage({ slug: legalMatch[1], user }));
 
     // --- reader preferences: both answer with a cookie, so both are `no-store` -----------------
@@ -727,6 +746,7 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
       if (!name.ok) return reject(name);
       if (!email.ok) return reject(email);
       if (!password.ok) return reject(password);
+      if (form.consent !== '1') return reject({ error: views.CONSENT_ERROR_VI, field: 'consent' });
       if (dbm.userByEmail(db, email.value)) {
         return send(409, views.signUpPage({
           name: name.value, email: email.value,
@@ -737,7 +757,7 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
       const password_hash = await hashPassword(password.value);
       const id = newSessionId();
       const created = dbm.tx(db, () => {
-        const user = dbm.createUser(db, { email: email.value, name: name.value, password_hash });
+        const user = dbm.createUser(db, { email: email.value, name: name.value, password_hash, consent_at: new Date().toISOString(), consent_version: CONSENT_VERSION });
         dbm.createSession(db, { id, userId: user.id, expiresAt: sessionExpiry(), userAgent: req.headers['user-agent'] ?? '' });
         dbm.logEvent(db, 'signup', '', `user=${user.id}`);
         return user;
@@ -748,6 +768,22 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
     }
     if (path === '/signout' && method === 'POST') {
       if (sessionId) dbm.deleteSession(db, sessionId);
+      res.writeHead(303, { location: '/', 'set-cookie': clearedSessionCookies({ secure: isSecureRequest(req) }) });
+      return res.end();
+    }
+    if (path === '/account/delete' && method === 'POST') {
+      if (!account) return redirect('/signin?next=/account');
+      if (form.confirm !== '1') return redirect('/account');
+      if (account.role === 'admin' && dbm.countActiveAdmins?.(db) <= 1) return fail(409, 'This is the last operator account; hand over the role before erasing it.');
+      const blockers = dbm.erasureBlockers(db, account.id);
+      if (blockers.length) {
+        dbm.logEvent(db, 'erasure_request', `user=${account.id}`, `blocked: ${blockers.join('; ')}`);
+        return send(409, views.accountPage({
+          user, questions: dbm.questionsForUser(db, account.id), bookings: dbm.bookingsForUser(db, account.id), sessions: dbm.countSessions(db, account.id),
+          error: 'We cannot delete your data yet: you still have a booking or payment the operator must settle first. Please contact the operator (see the footer); we have noted your request and they will erase your data once it is settled.'
+        }));
+      }
+      dbm.eraseUser(db, account.id, { actor: `user=${account.id}` });
       res.writeHead(303, { location: '/', 'set-cookie': clearedSessionCookies({ secure: isSecureRequest(req) }) });
       return res.end();
     }
@@ -826,6 +862,33 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
           flash: url.searchParams.get('saved') === '1' ? 'Saved.'
             : url.searchParams.get('qt') === 'env' ? 'The /qt token is set in the environment (GEMBA_ADMIN_TOKEN) — change it there.' : ''
         }));
+      }
+      if (path === '/admin/legal') {
+        if (method === 'POST') {
+          const changed = dbm.tx(db, () => {
+            const c = saveLegal(db, form);
+            dbm.logEvent(db, 'setting', 'legal', `actor=${actor} changed=${c.join(',') || 'nothing'}`);
+            return c;
+          });
+          return redirect(`/admin/legal?saved=${changed.length ? 1 : 0}`);
+        }
+        return send(200, views.adminLegalPage({ admin: account, values: loadLegal(db), requests: dbm.recentEvents(db, { kind: 'erasure_request' }), flash: url.searchParams.get('saved') === '1' ? 'Saved.' : url.searchParams.get('erased') === '1' ? 'Erased.' : '' }));
+      }
+      if (path === '/admin/erase' && method === 'POST') {
+        const target = String(form.target ?? '').trim();
+        const scope = String(form.scope ?? '');
+        let blockers = [];
+        if (scope === 'user') blockers = dbm.erasureBlockers(db, Number(target));
+        else if (scope === 'booking') { const b = dbm.bookingByRef(db, target); if (b) blockers = dbm.bookingBlockers(b); }
+        if (blockers.length && form.confirm !== '1') {
+          return send(409, views.adminLegalPage({ admin: account, values: loadLegal(db), warning: blockers, draft: { target }, requests: dbm.recentEvents(db, { kind: 'erasure_request' }) }));
+        }
+        const out = scope === 'user' ? dbm.eraseUser(db, Number(target), { actor })
+          : scope === 'question' ? dbm.eraseQuestionContact(db, target, { actor })
+          : scope === 'booking' ? dbm.eraseBookingContact(db, target, { actor })
+          : { ok: false, error: 'Choose what to erase.' };
+        if (!out.ok) return send(404, views.adminLegalPage({ admin: account, values: loadLegal(db), error: out.error }));
+        return redirect('/admin/legal?erased=1');
       }
       if (path === '/admin/settings') {
         if (method === 'POST') {
@@ -1209,7 +1272,7 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
     if (path.startsWith('/notes/')) {
       const slug = decodeURIComponent(path.slice('/notes/'.length));
       const note = dbm.noteBySlug(db, slug);
-      if (!note || note.status !== 'published') return fail(404, 'No such note in the library.');
+      if (!note || note.status !== 'published' || (publicMode && note.origin === 'demo')) return fail(404, 'No such note in the library.');
       const expert = note.expert_id ? dbm.listExperts(db).find((e) => e.id === note.expert_id) : null;
       // `[[wiki links]]` in a note name other notes by their vault name; resolve them against what
       // the library actually holds, under both the stored slug and its bare name.
@@ -1233,7 +1296,9 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
         text,
         plant_type: form.plant_type ?? '',
         asker: String(form.asker ?? '').trim() || account?.name || '',
-        contact: String(form.contact ?? '').trim() || account?.email || '',
+        // No consent box on this path, so no contact is collected here: a hand-posted `contact` used
+        // to be stored with consent_at NULL. Contact is attached on the question page, where the box is.
+        contact: account?.email || '',
         topic: form.topic ?? '',
         user_id: account?.id ?? null,
         claim_hash: claim ? sha256(claim) : ''
@@ -1247,6 +1312,21 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
     }
 
     // --- question page + escalation + booking ------------------------------
+    const questionView = (q, extra = {}) => views.questionPage({
+      q,
+      aiCitations: citedNotes(q.ai_citations),
+      answers: dbm.answersFor(db, q.ref),
+      experts: dbm.listExperts(db),
+      routedNames: dbm.expertsForTopic(db, q.topic).map((e) => e.name),
+      bankConfigured: Boolean(config.bankBin && config.bankAccount),
+      pricing: pricingFor(db),
+      user,
+      claimed: ownerOf(q, account, cookies),
+      nobody: false,
+      url: `${origin}/q/${encodeURIComponent(q.ref)}`,
+      text: textSize,
+      ...extra
+    });
     const qMatch = /^\/q\/([^/]+)$/.exec(path);
     if (qMatch) {
       const q = dbm.questionByRef(db, decodeURIComponent(qMatch[1]));
@@ -1273,9 +1353,17 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
       const ref = decodeURIComponent(escMatch[1]);
       const q = dbm.questionByRef(db, ref);
       if (!q) return fail(404, 'No such question.');
-      // Anyone may send a question on to a practitioner, but only its owner may attach a contact to it.
-      if (q.contact === '' && (form.contact ?? '') && ownerOf(q, account, cookies)) {
-        db.prepare('update questions set contact = ?, asker = ? where ref = ?').run(String(form.contact), String(form.asker ?? ''), ref);
+      if (form.consent !== '1') {
+        return send(400, questionView(q, { formErr: { form: 'ask', error: views.CONSENT_ERROR_VI, values: { asker: String(form.asker ?? ''), contact: String(form.contact ?? '') } } }));
+      }
+      // Anyone may send a question on to a practitioner, but only its owner may attach a contact to it,
+      // and the consent belongs on the row only when its owner gave it: a stranger forwarding someone
+      // else's question used to write that row's consent timestamp for them.
+      if (ownerOf(q, account, cookies)) {
+        db.prepare('update questions set consent_at = ?, consent_version = ? where ref = ?').run(new Date().toISOString(), CONSENT_VERSION, ref);
+        if (q.contact === '' && (form.contact ?? '')) {
+          db.prepare('update questions set contact = ?, asker = ? where ref = ?').run(String(form.contact), String(form.asker ?? ''), ref);
+        }
       }
       const result = escalate()(ref, form.contact);
       return redirect(result?.nobody ? `/q/${ref}?nobody=1` : `/q/${ref}`);
@@ -1311,7 +1399,14 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
       const when = parseLocal(form.starts_at);
       if (!when.ok) return fail(400, when.error);
       const q = ref ? dbm.questionByRef(db, ref) : null;
+      if (form.consent !== '1') {
+        const values = { asker: String(form.asker ?? ''), contact: String(form.contact ?? ''), agenda: String(form.agenda ?? ''), starts_at: String(form.starts_at ?? '') };
+        if (q) return send(400, questionView(q, { formErr: { form: 'book', error: views.CONSENT_ERROR_VI, values } }));
+        return send(400, views.expertListPage({ experts: dbm.listExperts(db), topics: views.topicList(), user, pricing: pricingFor(db), formErr: { slug: expert.slug, error: views.CONSENT_ERROR_VI, values } }));
+      }
       const made = dbm.createBookingOnce(db, {
+        consent_at: new Date().toISOString(),
+        consent_version: CONSENT_VERSION,
         expert_id: expert.id,
         expert_name: expert.name,
         user_id: account?.id ?? null,
@@ -1426,7 +1521,8 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
           }));
         }
         const check = checkInviteAcceptance(form);
-        if (!check.ok) return send(400, views.invitePage({ invite, expert, errors: check.errors, draft: form }));
+        const errs = { ...(check.ok ? {} : check.errors), ...(form.consent === '1' ? {} : { consent: views.CONSENT_ERROR_VI }) };
+        if (Object.keys(errs).length) return send(400, views.invitePage({ invite, expert, errors: errs, draft: form }));
 
         // Hash before the transaction: node:sqlite is synchronous on one shared connection, so an
         // await inside `tx` would let other requests run their statements inside it. Two requests can
@@ -1444,6 +1540,8 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
               email: invite.email,
               name: check.values.name,
               password_hash,
+              consent_at: new Date().toISOString(),
+              consent_version: CONSENT_VERSION,
               // The role comes from the invitation row, never from the form: a field on the page cannot
               // promote the account it is creating into an operator.
               role: invite.role === 'admin' ? 'admin' : 'expert'
@@ -1489,7 +1587,7 @@ export function createApp({ dbPath, config = loadConfig(), rules = loadRules(rea
       const token = decodeURIComponent(cMatch[1]);
       const sub = cMatch[2] ?? '';
       const expert = dbm.expertByToken(db, token);
-      if (!expert) return fail(404, 'This link is not valid.');
+      if (!expert || (publicMode && dbm.isDemoExpert(expert))) return fail(404, 'This link is not valid.');
 
       if (sub === '' && method === 'GET') {
         return send(200, views.expertWorkspacePage({

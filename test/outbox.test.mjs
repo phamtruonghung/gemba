@@ -72,7 +72,7 @@ async function askOffCorpus() {
   assert.equal(res.status, 303);
   return { ref: res.headers.get('location').split('/').pop(), cookie: cookieOf(res) };
 }
-const sendOn = (ref, contact, cookie = '') => post(`/q/${ref}/ask-expert`, { contact, asker: 'Lan' }, cookie);
+const sendOn = (ref, contact, cookie = '') => post(`/q/${ref}/ask-expert`, { consent: '1', contact, asker: 'Lan' }, cookie);
 const row = (kind, ref) => app.db.prepare('select * from outbox where kind = ? and ref = ?').all(kind, ref);
 
 test('a routed question writes a pending ack; one run sends it, and the file holds the link', async () => {
@@ -222,7 +222,7 @@ test('a transport that throws puts the row back to pending, then failed after th
 
 test('confirm then paid: one time_confirmed and one payment_confirmed, a Join button, and a calendar file that is valid', async () => {
   const when = '2031-05-04 09:00';
-  const made = await post('/book', { expert: 'hung-qa', minutes: '45', starts_at: when, asker: 'Bình Nguyễn Thị', contact: 'buyer@plant.vn', topic: 'shift-management', agenda: 'Phân ca ba ngày một vòng, người mới hay bỏ ca đêm.' });
+  const made = await post('/book', { consent: '1', expert: 'hung-qa', minutes: '45', starts_at: when, asker: 'Bình Nguyễn Thị', contact: 'buyer@plant.vn', topic: 'shift-management', agenda: 'Phân ca ba ngày một vòng, người mới hay bỏ ca đêm.' });
   assert.equal(made.status, 303);
   const location = made.headers.get('location');
   const ref = location.split('/').pop();

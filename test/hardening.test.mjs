@@ -378,12 +378,15 @@ test('a ref is 80 random bits in a bank-safe alphabet, with no date and no share
 test('a stranger holding a ref does not get the asker, the contact or the account', async () => {
   const s = await start(roomy);
   try {
-    const asked = await post(s.base, '/ask', { q: 'why does the sealing station jam every morning?', asker: 'Thu', contact: 'victim@plant.vn' });
+    const asked = await post(s.base, '/ask', { q: 'why does the sealing station jam every morning?', asker: 'Thu' });
     assert.equal(asked.status, 303);
     const ref = refOf(asked);
     const claimCookie = cookieOf(asked);
     assert.match(claimCookie, /^gemba_claims=/);
     assert.match(asked.headers.get('set-cookie'), /HttpOnly/);
+    // The home ask box takes no contact, so the asker gives one on the question page, where the consent
+    // box is. Only the browser that asked can do it, and only with the box ticked.
+    await post(s.base, `/q/${ref}/ask-expert`, { consent: '1', asker: 'Thu', contact: 'victim@plant.vn' }, claimCookie);
 
     const stranger = await (await fetch(`${s.base}/api/question/${ref}`)).json();
     assert.equal(stranger.contact, undefined);
@@ -426,25 +429,30 @@ test('the homepage no longer lists what people asked', async () => {
 test('signing up with a stranger\'s ref claims nothing; the browser that asked, or the email it gave, does', async () => {
   const s = await start(roomy);
   try {
-    const asked = await post(s.base, '/ask', { q: 'how do we stop the label printer skipping?', asker: 'Victim', contact: 'victim@plant.vn' });
+    const asked = await post(s.base, '/ask', { q: 'how do we stop the label printer skipping?', asker: 'Victim' });
     const ref = refOf(asked);
     const row = () => s.app.db.prepare('select user_id, claim_hash from questions where ref = ?').get(ref);
     assert.ok(row().claim_hash, 'a hash of the claim is stored, never the claim');
     assert.ok(!asked.headers.get('set-cookie').includes(row().claim_hash));
 
-    const thief = await post(s.base, '/signup', { name: 'Thief', email: 'thief@evil.test', password: 'a-long-enough-password', keep: ref });
+    const thief = await post(s.base, '/signup', { consent: '1', name: 'Thief', email: 'thief@evil.test', password: 'a-long-enough-password', keep: ref });
     assert.equal(thief.status, 303);
     assert.equal(thief.headers.get('location'), '/account', 'no cookie, no claim: the redirect is the account page');
     assert.equal(row().user_id, null);
     assert.ok(!(await (await fetch(`${s.base}/account`, { headers: { cookie: cookieOf(thief) } })).text()).includes(ref));
 
-    const mine = await post(s.base, '/signup', { name: 'Victim', email: 'other@plant.vn', password: 'a-long-enough-password', keep: ref }, cookieOf(asked));
+    const mine = await post(s.base, '/signup', { consent: '1', name: 'Victim', email: 'other@plant.vn', password: 'a-long-enough-password', keep: ref }, cookieOf(asked));
     assert.equal(mine.headers.get('location'), `/q/${ref}`);
     assert.ok(row().user_id);
     assert.equal(row().claim_hash, '', 'a claimed question has no claim left');
 
-    const second = refOf(await post(s.base, '/ask', { q: 'what is the changeover order for the filler?', asker: 'Mai', contact: 'mai@plant.vn' }));
-    const byEmail = await post(s.base, '/signup', { name: 'Mai', email: 'MAI@plant.vn', password: 'a-long-enough-password', keep: second });
+    const secondAsk = await post(s.base, '/ask', { q: 'what is the changeover order for the filler?', asker: 'Mai' });
+    const second = refOf(secondAsk);
+    // The home ask box collects no contact and carries no consent box, so a question gets its contact on
+    // its own page, where the box is. From there the email a visitor gave still claims it at signup.
+    await post(s.base, `/q/${second}/ask-expert`, { consent: '1', asker: 'Mai', contact: 'mai@plant.vn' }, cookieOf(secondAsk));
+    assert.equal(s.app.db.prepare('select contact from questions where ref = ?').get(second).contact, 'mai@plant.vn');
+    const byEmail = await post(s.base, '/signup', { consent: '1', name: 'Mai', email: 'MAI@plant.vn', password: 'a-long-enough-password', keep: second });
     assert.equal(byEmail.headers.get('location'), `/q/${second}`);
     assert.ok(s.app.db.prepare('select user_id from questions where ref = ?').get(second).user_id);
   } finally {
@@ -470,7 +478,7 @@ test('a stranger can send a question to a practitioner but cannot plant a contac
     const ref = refOf(await post(s.base, '/ask', { q: 'unanswerable seasonal labour contracts outside the plant', asker: 'Anon' }));
     const row = () => s.app.db.prepare('select contact, asker, status from questions where ref = ?').get(ref);
     assert.equal(row().contact, '');
-    const planted = await post(s.base, `/q/${ref}/ask-expert`, { asker: 'Mallory', contact: 'mallory@evil.test' });
+    const planted = await post(s.base, `/q/${ref}/ask-expert`, { consent: '1', asker: 'Mallory', contact: 'mallory@evil.test' });
     assert.equal(planted.status, 303);
     assert.equal(row().status, 'routed', 'the escalation itself still happens');
     assert.equal(row().contact, '');
@@ -710,7 +718,7 @@ async function signedIn(s, { email = 'csrf@plant.vn', role = 'asker' } = {}) {
   return { cookie, csrf: /name="csrf" value="([^"]+)"/.exec(html)?.[1] };
 }
 const seedExpert = (s) => upsertExpert(s.app.db, { slug: 'csrf-e', name: 'Csrf E', headline: 'h', topics: ['tpm'], years: 5, rate_vnd: 600000, token: 'tok-csrf' });
-const bookData = { expert: 'csrf-e', minutes: '45', starts_at: '2030-06-03T09:00', asker: 'A', contact: 'a@b.vn', topic: 'tpm' };
+const bookData = { consent: '1', expert: 'csrf-e', minutes: '45', starts_at: '2030-06-03T09:00', asker: 'A', contact: 'a@b.vn', topic: 'tpm' };
 
 test('a signed-in POST without the CSRF token is 403 with a way back, and changes nothing', async () => {
   const s = await start(roomy);
@@ -724,9 +732,9 @@ test('a signed-in POST without the CSRF token is 403 with a way back, and change
     assert.match(page, /<a [^>]*href=/);
     assert.match(page, /Nothing was changed/);
     assert.equal(s.app.db.prepare('select count(*) n from bookings').get().n, 0, 'no booking row');
-    const wrong = await post(s.base, '/book', { ...bookData, csrf: 'x'.repeat(csrf.length) }, cookie);
+    const wrong = await post(s.base, '/book', { consent: '1', ...bookData, csrf: 'x'.repeat(csrf.length) }, cookie);
     assert.equal(wrong.status, 403);
-    const ok = await post(s.base, '/book', { ...bookData, csrf }, cookie);
+    const ok = await post(s.base, '/book', { consent: '1', ...bookData, csrf }, cookie);
     assert.equal(ok.status, 303);
     assert.equal(s.app.db.prepare('select count(*) n from bookings').get().n, 1);
     assert.equal(s.app.db.prepare("select count(*) n from events where kind = 'csrf_refused'").get().n, 2);

@@ -81,7 +81,7 @@ const row = (ref) => app.db.prepare('select * from bookings where ref = ?').get(
 const count = () => app.db.prepare('select count(*) as n from bookings').get().n;
 
 let day = 1;
-const book = (extra = {}) => post('/book', {
+const book = (extra = {}) => post('/book', { consent: '1',
   expert: 'hung-qa', minutes: '45', asker: 'A Client', contact: 'client@example.com',
   agenda: 'Line stops at shift change', topic: 'shift-management',
   starts_at: `2031-01-${String(day++).padStart(2, '0')} 09:00`, ...extra
@@ -324,7 +324,7 @@ test('two simultaneous redemptions of one invitation: one user, one 303, one 410
   const expert = app.db.prepare("select * from experts where name = 'Dung'").get();
   await post(`/admin/experts/${expert.id}/invite`, { email: 'dung@gemba.test' }, cookie);
   const invite = app.db.prepare('select * from invites where expert_id = ?').get(expert.id);
-  const form = { name: 'Dung', password: 'a-long-enough-password', password2: 'a-long-enough-password' };
+  const form = { consent: '1', name: 'Dung', password: 'a-long-enough-password', password2: 'a-long-enough-password' };
   const [a, b] = await Promise.all([post(`/invite/${invite.token}`, form), post(`/invite/${invite.token}`, form)]);
   assert.deepEqual([a.status, b.status].sort(), [303, 410]);
   assert.equal(app.db.prepare("select count(*) as n from users where email = 'dung@gemba.test'").get().n, 1);

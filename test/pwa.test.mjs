@@ -171,7 +171,7 @@ test('cookie-setting and private responses say private, no-store', async () => {
   const signup = await fetch(`${base}/signup`, {
     method: 'POST', redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ name: 'Pat', email: 'pat@example.com', password: 'a sentence of ten' })
+    body: new URLSearchParams({ consent: '1', name: 'Pat', email: 'pat@example.com', password: 'a sentence of ten' })
   });
   assert.equal(signup.status, 303);
   assert.ok(signup.headers.get('set-cookie'));

@@ -127,13 +127,13 @@ test('the invitation link sets a password and lands the practitioner on their de
   assert.match(html, /lan@gemba\.test/, 'the page knows who it is for');
   assert.match(html, /password/i);
 
-  const weak = await post(`/invite/${invite.token}`, { name: 'Lan', password: 'short', password2: 'short' });
+  const weak = await post(`/invite/${invite.token}`, { consent: '1', name: 'Lan', password: 'short', password2: 'short' });
   assert.equal(weak.status, 400, 'a password below the floor is refused');
 
-  const mismatch = await post(`/invite/${invite.token}`, { name: 'Lan', password: 'a-long-enough-password', password2: 'a-different-password' });
+  const mismatch = await post(`/invite/${invite.token}`, { consent: '1', name: 'Lan', password: 'a-long-enough-password', password2: 'a-different-password' });
   assert.equal(mismatch.status, 400, 'and a confirmation that does not match is refused — this person cannot reset it by email yet');
 
-  const ok = await post(`/invite/${invite.token}`, { name: 'Lan Nguyen', password: 'a-long-enough-password', password2: 'a-long-enough-password' });
+  const ok = await post(`/invite/${invite.token}`, { consent: '1', name: 'Lan Nguyen', password: 'a-long-enough-password', password2: 'a-long-enough-password' });
   assert.equal(ok.status, 303, 'accepting redirects');
   assert.equal(ok.headers.get('location'), '/desk', 'straight to the desk');
   const session = cookieOf(ok);
@@ -165,7 +165,7 @@ test('an invitation works once, expires, and cannot mint an operator', async () 
   await post(`/admin/experts/${expert.id}/invite`, { email: 'dung@gemba.test' }, cookie);
   const invite = app.db.prepare('select * from invites where expert_id = ?').get(expert.id);
 
-  const used = await post(`/invite/${invite.token}`, {
+  const used = await post(`/invite/${invite.token}`, { consent: '1',
     name: 'Dung', password: 'a-long-enough-password', password2: 'a-long-enough-password',
     role: 'admin', status: 'active'
   });
@@ -175,7 +175,7 @@ test('an invitation works once, expires, and cannot mint an operator', async () 
 
   const again = await get(`/invite/${invite.token}`);
   assert.equal(again.status, 410, 'a used invitation is gone, not reusable');
-  const againPost = await post(`/invite/${invite.token}`, { name: 'Someone Else', password: 'a-long-enough-password', password2: 'a-long-enough-password' });
+  const againPost = await post(`/invite/${invite.token}`, { consent: '1', name: 'Someone Else', password: 'a-long-enough-password', password2: 'a-long-enough-password' });
   assert.equal(againPost.status, 410, 'and it cannot be replayed');
 
   // expiry: an invite that has run out is refused the same way
@@ -189,7 +189,7 @@ test('an invitation works once, expires, and cannot mint an operator', async () 
 });
 
 test('only a practitioner account reaches the desk, and an asker does not', async () => {
-  const asker = await post('/signup', { name: 'An Asker', email: 'asker@gemba.test', password: 'a-long-enough-password' });
+  const asker = await post('/signup', { consent: '1', name: 'An Asker', email: 'asker@gemba.test', password: 'a-long-enough-password' });
   const desk = await get('/desk', cookieOf(asker));
   assert.equal(desk.status, 303, 'an asker has no desk to be sent to');
   assert.match(desk.headers.get('location'), /\/(signin|experts)/);
@@ -245,7 +245,7 @@ test('when every practitioner is paused, a question waits and says so — a paus
     })).json();
     assert.equal(asked.coverage, 'thin');
 
-    const esc = await post(`/q/${asked.ref}/ask-expert`, { asker: 'Thu', contact: 'thu@example.com' });
+    const esc = await post(`/q/${asked.ref}/ask-expert`, { consent: '1', asker: 'Thu', contact: 'thu@example.com' });
     assert.equal(esc.status, 303);
     assert.match(esc.headers.get('location'), /\?nobody=1$/);
     const stored = app.db.prepare('select * from questions where ref = ?').get(asked.ref);
@@ -258,7 +258,7 @@ test('when every practitioner is paused, a question waits and says so — a paus
     const other = app.db.prepare("select * from experts where topics not like ?").all(`%${stored.topic}%`)[0];
     assert.ok(other, 'there is a practitioner who does not cover the question\'s topic');
     app.db.prepare('update experts set accept_questions = 1 where id = ?').run(other.id);
-    await post(`/q/${asked.ref}/ask-expert`, { asker: 'Thu', contact: 'thu@example.com' });
+    await post(`/q/${asked.ref}/ask-expert`, { consent: '1', asker: 'Thu', contact: 'thu@example.com' });
     const routed = app.db.prepare('select * from questions where ref = ?').get(asked.ref);
     assert.equal(routed.status, 'routed');
     assert.equal(routed.expert_id, other.id, 'routed to the one practitioner who is accepting');

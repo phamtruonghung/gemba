@@ -72,14 +72,14 @@ const get = (path, cookie = '') => fetch(base + path, { redirect: 'manual', head
 const asOperator = async () => cookieOf(await post('/admin/login', { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }));
 const userBy = (email) => app.db.prepare('select * from users where email = ?').get(email);
 const idOf = (email) => userBy(email).id;
-const signUp = (name, email) => post('/signup', { name, email, password: PW });
+const signUp = (name, email) => post('/signup', { consent: '1', name, email, password: PW });
 
 // Each booking takes its own day: one practitioner cannot be in two open bookings at the same time.
 let nextDay = 1;
 /** Book a session the way a client does, and return its ref. */
 async function bookSession(minutes = 45) {
   const day = String(nextDay++).padStart(2, '0');
-  const res = await post('/book', {
+  const res = await post('/book', { consent: '1',
     expert: 'hung-qa', minutes: String(minutes), asker: 'A Client', contact: 'client@example.com',
     agenda: 'Line stops at shift change', starts_at: `2030-11-${day} 09:00`, topic: 'shift-management'
   });
@@ -164,7 +164,7 @@ test('the operator cannot lock or demote themselves out of the console', async (
   assert.equal(row.expert_id, null, 'and no practitioner row');
   assert.equal(userBy('second-op@gemba.test'), undefined, 'no account exists until they accept it');
 
-  const accepted = await post(`/invite/${row.token}`, { name: 'Second Operator', password: PW, password2: PW, role: 'asker' });
+  const accepted = await post(`/invite/${row.token}`, { consent: '1', name: 'Second Operator', password: PW, password2: PW, role: 'asker' });
   assert.equal(accepted.status, 303);
   assert.equal(userBy('second-op@gemba.test').role, 'admin', 'the invitation decides the role, not the form');
   assert.equal(accepted.headers.get('location'), '/admin', 'an operator invitation lands on the console, not a desk');

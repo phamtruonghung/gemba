@@ -76,7 +76,7 @@ let n = 0;
 /** A fresh asker, created the way a stranger creates one, signed in. */
 async function newAsker() {
   const email = `asker${++n}@gemba.test`;
-  const res = await post('/signup', { name: `Asker ${n}`, email, password: OLD });
+  const res = await post('/signup', { consent: '1', name: `Asker ${n}`, email, password: OLD });
   assert.equal(res.status, 303, 'the signup form posts');
   return { email, cookie: cookieOf(res), id: userBy(email).id };
 }

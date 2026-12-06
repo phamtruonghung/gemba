@@ -133,7 +133,7 @@ test('the full ladder: ask → escalate → a practitioner answers', async () =>
   const { body: asked } = await ask('rules for seasonal labour contracts outside the plant', { asker: 'Test client', contact: 'thu@example.com' });
   assert.equal(asked.coverage, 'thin');
 
-  const esc = await post(`/q/${asked.ref}/ask-expert`, { asker: 'Test client', contact: 'thu@example.com' });
+  const esc = await post(`/q/${asked.ref}/ask-expert`, { consent: '1', asker: 'Test client', contact: 'thu@example.com' });
   assert.equal(esc.status, 303);
   const routed = await (await fetch(`${base}/api/question/${asked.ref}`)).json();
   assert.equal(routed.status, 'routed');
@@ -339,7 +339,7 @@ function decodeHtml(s) {
 }
 
 test('money: a booking is priced in VND, split, and never marked paid by the system', async () => {
-  const res = await post('/book', {
+  const res = await post('/book', { consent: '1',
     expert: 'hung-qa',
     minutes: '60',
     starts_at: '2030-10-20 20:00',

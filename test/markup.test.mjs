@@ -141,7 +141,7 @@ test('the booking page QR encodes the bank, the account, the amount and the refe
     method: 'POST', redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      expert: 'hung-qa', minutes: '45', starts_at: '2030-11-02 09:00', asker: 'QR client',
+      consent: '1', expert: 'hung-qa', minutes: '45', starts_at: '2030-11-02 09:00', asker: 'QR client',
       contact: 'qr@example.com', topic: 'tpm', agenda: 'The press stops at the last station and I need an order of checks.'
     })
   });
